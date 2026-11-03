@@ -1,6 +1,7 @@
 """Recreate TV1 Step 2 VOIs and check expert masks against the saved TV1 data."""
 import argparse
 import csv
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -12,14 +13,34 @@ from src.step2_spatial_voi import standardize_and_extract_voi_fast
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data-root', type=Path, required=True)
+    parser.add_argument('--case', help='Chỉ xử lý một ca để kiểm tra')
     args = parser.parse_args()
     root = args.data_root
     raw = root / 'raw'
     out = root / 'processed' / 'voi_step2'
-    report = root / 'tv2_step3' / 'voi_export.csv'
+    report = root / 'tv2_step3' / ('voi_export_pilot.csv' if args.case else 'voi_export.csv')
     out.mkdir(parents=True, exist_ok=True)
     report.parent.mkdir(parents=True, exist_ok=True)
     rows = read_metadata(root / 'splits' / 'splits_metadata.csv')
+    if args.case:
+        rows = [row for row in rows if row['patient_id'] == args.case]
+        if not rows:
+            raise SystemExit(f'Không tìm thấy ca {args.case} trong metadata')
+    else:
+        print('Đang kiểm tra ảnh gốc cho các ca chưa có VOI...', flush=True)
+        missing = []
+        for row in rows:
+            case = row['patient_id']
+            if (out / f'{case}.npz').is_file():
+                continue
+            images = raw / 'images' / case
+            paths = [images / f'{case}_0000.nii.gz', images / f'{case}_0001.nii.gz',
+                     raw / 'segmentations' / 'expert' / f'{case}.nii.gz']
+            missing.extend(str(path) for path in paths if not path.is_file())
+        if missing:
+            missing_report = root / 'tv2_step3' / 'missing_voi_inputs.txt'
+            missing_report.write_text('\n'.join(missing) + '\n', encoding='utf-8')
+            raise SystemExit(f'Thiếu {len(missing)} file đầu vào. Xem {missing_report}; ví dụ: {missing[0]}')
     results = []
     for i, row in enumerate(rows, 1):
         case = row['patient_id']
@@ -48,12 +69,19 @@ def main():
                 status = 'done'
             results.append((case, status, ''))
         except Exception as exc:
-            tmp.unlink(missing_ok=True)
-            results.append((case, 'failed', f'{type(exc).__name__}: {exc}'))
-        if i % 10 == 0 or i == len(rows):
+            detail = traceback.format_exc()
+            print(detail, flush=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                print(f'Không xóa được file tạm: {cleanup_error}', flush=True)
+            results.append((case, 'failed', detail))
+        if i % 10 == 0 or i == len(rows) or results[-1][1] == 'failed':
             with report.open('w', newline='', encoding='utf-8') as f:
                 writer = csv.writer(f); writer.writerow(['patient_id', 'status', 'error']); writer.writerows(results)
             print(f'VOI {i}/{len(rows)}; lỗi: {sum(r[1] == "failed" for r in results)}', flush=True)
+        if results[-1][1] == 'failed':
+            break
     if any(r[1] == 'failed' for r in results):
         raise SystemExit(f'Một số ca lỗi; xem {report} và chạy lại sau khi khắc phục.')
 
