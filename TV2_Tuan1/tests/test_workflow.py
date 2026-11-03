@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import run_step3
 
 from run_step3 import build_dataset, pilot, qc_dataset, read_metadata, select_pilot
 
@@ -65,3 +66,21 @@ def test_pilot_covers_each_available_dataset():
     assert len(selected) == 12
     assert {r["dataset"] for r in selected} == {"DUKE", "ISPY1", "ISPY2", "NACT"}
     assert {r["tumor_subtype"] for r in selected} == {"Luminal", "Triple Negative", "HER2-enriched", "HER2-pure"}
+
+
+def test_build_stops_at_first_failure_and_records_traceback(tmp_path, monkeypatch):
+    calls = []
+
+    def fail_load(path, row):
+        calls.append(row["patient_id"])
+        raise FileNotFoundError("simulated Drive failure")
+
+    monkeypatch.setattr(run_step3, "load_tv1", fail_load)
+    rows = [{"patient_id": "CASE_1"}, {"patient_id": "CASE_2"}]
+    report = tmp_path / "reports"
+    result = build_dataset(rows, tmp_path, tmp_path, tmp_path / "output", report, {})
+    assert result == {"failed": 1}
+    assert calls == ["CASE_1"]
+    with (report / "build_cases.csv").open(encoding="utf-8", newline="") as f:
+        records = list(csv.DictReader(f))
+    assert len(records) == 1 and "simulated Drive failure" in records[0]["error"]

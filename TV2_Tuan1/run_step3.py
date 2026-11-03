@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import random
+import traceback
 from collections import Counter
 from pathlib import Path
 
@@ -266,8 +267,15 @@ def build_dataset(rows, tv1_dir: Path, voi_dir: Path, out_dir: Path, report_dir:
             os.replace(tmp, out)
             results.append({"patient_id": case_id, "status": "done", "error": ""})
         except Exception as exc:
-            tmp.unlink(missing_ok=True)
-            results.append({"patient_id": case_id, "status": "failed", "error": f"{type(exc).__name__}: {exc}"})
+            detail = traceback.format_exc()
+            print(detail, flush=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                print(f"Could not remove temporary file: {cleanup_error}", flush=True)
+            results.append({"patient_id": case_id, "status": "failed", "error": detail})
+            write_csv(report_dir / "build_cases.csv", results)
+            break
         if index % 25 == 0 or index == len(rows):
             print(f"Processed {index}/{len(rows)}", flush=True)
             write_csv(report_dir / "build_cases.csv", results)
