@@ -48,6 +48,11 @@ def test_recompute_preserves_tv1_masks_and_is_resumable(tmp_path):
                "--data-root", str(root), "--mode", "validate", "--skip-pilot"]
     subprocess.run(command, check=True, capture_output=True, text=True)
     assert json.loads((report / "provenance.json").read_text())["resolved_mode"] == "validate"
+    selected = root / "selected.csv"
+    selected.write_bytes(meta.read_bytes())
+    meta.write_text("invalid\n", encoding="utf-8")
+    subprocess.run(command + ["--metadata", str(selected)], check=True, capture_output=True, text=True)
+    assert json.loads((report / "qc_summary.json").read_text())["expected"] == 1
 
 
 def test_pilot_covers_each_available_dataset():

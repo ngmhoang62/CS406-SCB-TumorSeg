@@ -14,14 +14,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data-root', type=Path, required=True)
     parser.add_argument('--case', help='Chỉ xử lý một ca để kiểm tra')
+    parser.add_argument('--metadata', type=Path, help='Danh sách ca cần xử lý')
+    parser.add_argument('--report-dir', type=Path, help='Thư mục báo cáo')
     args = parser.parse_args()
     root = args.data_root
     raw = root / 'raw'
     out = root / 'processed' / 'voi_step2'
-    report = root / 'tv2_step3' / ('voi_export_pilot.csv' if args.case else 'voi_export.csv')
+    report_dir = args.report_dir or root / 'tv2_step3'
+    report = report_dir / ('voi_export_pilot.csv' if args.case else 'voi_export.csv')
     out.mkdir(parents=True, exist_ok=True)
     report.parent.mkdir(parents=True, exist_ok=True)
-    rows = read_metadata(root / 'splits' / 'splits_metadata.csv')
+    rows = read_metadata(args.metadata or root / 'splits' / 'splits_metadata.csv')
     if args.case:
         rows = [row for row in rows if row['patient_id'] == args.case]
         if not rows:
@@ -38,7 +41,7 @@ def main():
                      raw / 'segmentations' / 'expert' / f'{case}.nii.gz']
             missing.extend(str(path) for path in paths if not path.is_file())
         if missing:
-            missing_report = root / 'tv2_step3' / 'missing_voi_inputs.txt'
+            missing_report = report_dir / 'missing_voi_inputs.txt'
             missing_report.write_text('\n'.join(missing) + '\n', encoding='utf-8')
             raise SystemExit(f'Thiếu {len(missing)} file đầu vào. Xem {missing_report}; ví dụ: {missing[0]}')
     results = []

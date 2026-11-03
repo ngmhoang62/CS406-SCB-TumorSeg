@@ -278,6 +278,7 @@ def build_dataset(rows, tv1_dir: Path, voi_dir: Path, out_dir: Path, report_dir:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, required=True, help="Drive data_real directory")
+    parser.add_argument("--metadata", type=Path, help="Metadata CSV for the selected cases")
     parser.add_argument("--mode", choices=("auto", "validate", "recompute"), default="auto")
     parser.add_argument("--voi-dir", type=Path, help="Step 2 VOI NPZ files with pre_voi/post1_voi")
     parser.add_argument("--output-dir", type=Path, help="Versioned TV2 output NPZ directory")
@@ -287,7 +288,7 @@ def main() -> None:
     args = parser.parse_args()
 
     root = args.data_root
-    rows = read_metadata(root / "splits" / "splits_metadata.csv")
+    rows = read_metadata(args.metadata or root / "splits" / "splits_metadata.csv")
     tv1_dir = root / "processed" / "npz_96x96x96"
     voi_dir = args.voi_dir or root / "processed" / "voi_step2"
     out_dir = args.output_dir or root / "processed" / "npz_tv2_step3"
