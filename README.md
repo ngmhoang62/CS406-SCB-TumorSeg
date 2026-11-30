@@ -188,3 +188,22 @@ smoke-test tạo NIfTI tổng hợp để kiểm tra tiền xử lý, train, val
 | docs/ | Tài liệu phương pháp |
 | legacy/ | Mã nguồn và tài liệu của các vòng thực nghiệm trước |
 | MAMA-MIA/ | Mã nguồn tham khảo của bộ dữ liệu |
+
+## Năm nhánh cải tiến
+
+Notebook `notebooks/five_branches_colab.ipynb` mount Drive, cài môi trường Python 3.12, chạy kiểm thử và gọi huấn luyện, đánh giá, suy luận. Sửa `PROJECT` và các đường dẫn dữ liệu cho phù hợp với Drive.
+
+Các cấu hình A0–E2 nằm trong `configs/experiments/`. D0 (`context_control`) là đối chứng cho D1 (`global_context`). Mỗi seed và cấu hình cần thư mục `outputs_dir` riêng. Bộ dữ liệu phải theo hợp đồng `full_volume_v1` của pipeline main và có manifest hoàn chỉnh. Bộ NPZ 96³ legacy cần được xử lý theo pipeline full-volume trước khi sử dụng.
+
+```bash
+python -m pip install -r requirements.txt
+python -m pytest -q
+python scripts/run_pipeline.py smoke-test --improvements --device cpu
+python scripts/prepare_conditioning_metadata.py --config configs/experiments/meta_film_timing.yaml
+python scripts/run_pipeline.py --config configs/experiments/cse.yaml train --model M1 --ip IP3 --variant cse
+python scripts/run_pipeline.py --config configs/experiments/global_context.yaml train --model M1 --ip IP3 --variant global-context
+python scripts/run_pipeline.py --config configs/experiments/meta_film_timing.yaml train --model M1 --ip IP3 --variant meta-film
+python scripts/run_pipeline.py --config configs/experiments/meta_film_timing.yaml evaluate --model M1 --ip IP3 --variant meta-film --split val
+```
+
+Đánh giá metadata hỗ trợ `--timing-diagnostics` cho 20 phép xáo timing theo cohort và điều kiện missing. Dual-gated hỗ trợ `--gate-diagnostics`. Kết quả và cấu hình được khóa trong thư mục run. Dùng `python scripts/compare_experiments.py --pair CONTROL/val CANDIDATE/val --output OUTPUT` để tính delta Dice ghép cặp và bootstrap theo cohort, lặp lại `--pair` cho các seed tương ứng. Với D1, chọn D0 làm control.

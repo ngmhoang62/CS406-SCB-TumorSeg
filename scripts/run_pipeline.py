@@ -5,6 +5,9 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import subprocess
+import time
+from importlib.metadata import version
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -18,6 +21,9 @@ from src.datasets.mama_mia import LoadNPZd
 from src.engine import LinearWarmupCosineAnnealingLR, Trainer
 from src.engine.inference import predict_logits, write_prediction
 from src.evaluation.metrics import segmentation_metrics
+from src.datasets.metadata import timing_vectors, inference_timing
+from src.models.improvements import resolve_improvement_spec, checkpoint_spec, canonical_run
+from src.evaluation.reporting import case_diagnostics, grouped_metrics, train_volume_quartile, peak_ram, permute_observed
 from src.losses import BoundaryAuxiliaryLoss, DiceBCELoss
 from src.models import MODEL_VARIANTS, build_model, validate_patch_size
 from src.preprocessing import CONTRACT_VERSION, preprocess_case, run_step1_pipeline, save_case
@@ -164,6 +170,8 @@ def run_directory(cfg, model, ip, variant="baseline"):
 
 def train(args, cfg):
     variant = getattr(args, "variant", "baseline")
+    if variant != "baseline" and args.ip != "IP3":
+        raise ValueError("Improvement experiments require explicit --ip IP3")
     ip = resolve_ip(args.ip, cfg)
     if args.model != "M1":
         selected_ip = resolve_ip("selected", cfg)
@@ -172,13 +180,27 @@ def train(args, cfg):
     training = cfg["training"]
     patch_size = tuple(training["patch_size"])
     validate_patch_size(args.model, patch_size, cfg["model"])
+    spec = resolve_improvement_spec(variant, cfg)
+    if variant == "boundary":
+        overrides = {key: getattr(args, "boundary_" + key, None) for key in ("weight", "radius")}
+        options = {**cfg.get("improvements", {}).get("boundary", {}),
+                   **{k: v for k, v in overrides.items() if v is not None}}
+        spec = resolve_improvement_spec(variant, {**cfg, "improvements": {"boundary": options}})
     signature = data_signature(cfg)
+    directory = run_directory(cfg, args.model, ip, variant)
+    stats, vectors = None, None
+    if variant.startswith("meta-"):
+        previous = next((directory / name for name in ("last.pt", "best.pt") if (directory / name).exists()), None)
+        if previous:
+            stats = torch.load(previous, map_location="cpu", weights_only=True)["run_config"]["metadata_stats"]
+            check_stats_file(directory, stats)
+        vectors, stats = timing_vectors(cfg["paths"], stats)
     device = resolve_device(args.device)
     model = build_model(args.model, ip_mode=ip, config=cfg["model"], patch_size=patch_size,
-                        variant=variant).to(device)
+                        variant=variant, improvement_spec=spec).to(device)
     boundary_aux = variant == "boundary"
-    boundary_weight = getattr(args, "boundary_weight", 0.2)
-    boundary_radius = getattr(args, "boundary_radius", 1)
+    boundary_weight = spec.get("weight", 0.2)
+    boundary_radius = spec.get("radius", 1)
     criterion = BoundaryAuxiliaryLoss(boundary_weight) if boundary_aux else DiceBCELoss()
     loaders = build_loaders(
         cfg["paths"]["splits_metadata_csv"], cfg["paths"]["processed_npz_dir"],
@@ -187,7 +209,11 @@ def train(args, cfg):
         seed=cfg["project"]["seed"],
         positive_patch_probability=training["positive_patch_probability"],
         patches_per_case=training["patches_per_case"],
-        boundary_aux=boundary_aux, boundary_radius=boundary_radius,
+        boundary_aux=boundary_aux, boundary_radius=boundary_radius, metadata_vectors=vectors,
+        metadata_dropout=spec.get("dropout_probability", 0),
+        spatial_transform_mode=training.get("spatial_transform_mode",
+                                            "case_before_crop" if variant == "global-context" else "patch_after_crop"),
+        context_max_dim=spec.get("max_input_dim"),
     )
     optimizer = torch.optim.AdamW(model.parameters(), lr=training["lr"],
                                   weight_decay=training["weight_decay"])
@@ -205,8 +231,54 @@ def train(args, cfg):
         run_config["variant"] = variant
     if boundary_aux:
         run_config.update(boundary_weight=boundary_weight, boundary_radius=boundary_radius)
-    trainer.fit(loaders["train"], loaders["val"], training["epochs"],
-                run_directory(cfg, args.model, ip, variant), run_config=run_config)
+    run_config.update(improvement_spec=spec, spec_version=1)
+    if stats is not None:
+        run_config["metadata_stats"] = stats
+    resolved = directory / "resolved_experiment.json"
+    if resolved.exists() and canonical_run(json.loads(resolved.read_text(encoding="utf-8"))["run_config"]) != canonical_run(run_config):
+        raise ValueError("Run directory already holds a different experiment")
+    # Check legacy runs before writing any artifacts.
+    for name in ("last.pt", "best.pt"):
+        if (directory / name).exists():
+            old = torch.load(directory / name, map_location="cpu", weights_only=True)["run_config"]
+            if canonical_run(old) != canonical_run(run_config):
+                raise ValueError("Checkpoint configuration differs; use a fresh output directory")
+            break
+    if stats is not None:
+        save_json(directory / "metadata_stats.json", stats)
+    try:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT,
+                                         text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        commit = None
+    provenance = {"commit": commit, "seed": cfg["project"]["seed"], "device": str(device),
+                  "parameters": sum(p.numel() for p in model.parameters()),
+                  "dependencies": {p: version(p) for p in ("torch", "monai", "dynamic-network-architectures",
+                                                           "numpy", "SimpleITK", "pandas", "scipy")}}
+    if resolved.exists():
+        provenance = json.loads(resolved.read_text(encoding="utf-8"))["provenance"]
+    save_json(resolved, {"run_config": run_config, "provenance": provenance})
+    history = trainer.fit(loaders["train"], loaders["val"], training["epochs"], directory,
+                          run_config=run_config, provenance=provenance)
+    profile_path = directory / "resource_profile.json"
+    profile = json.loads(profile_path.read_text()) if profile_path.exists() else {}
+    if "train_peak_vram_bytes" in history:
+        profile.update(context_encodes=int(history.context_encodes.sum()),
+                       median_train_gpu_ms_per_step=float(history.train_gpu_ms_per_step.median()),
+                       train_peak_vram_bytes=int(history.train_peak_vram_bytes.max()),
+                       train_median_seconds_per_step=float(history.train_seconds_per_step.median()))
+    profile.update(parameters=provenance["parameters"], device=str(device), peak_process_ram_bytes=peak_ram())
+    save_json(profile_path, profile)
+
+
+def check_stats_file(directory, stats):
+    path = directory / "metadata_stats.json"
+    if not path.is_file() or json.loads(path.read_text(encoding="utf-8")) != stats:
+        raise ValueError("Timing statistics differ from the checkpoint")
+
+
+def json_hash(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
 def select_input(args, cfg):
@@ -220,7 +292,7 @@ def select_input(args, cfg):
             raise ValueError(f"{ip} training is incomplete")
         expected = {"model": "M1", "ip": ip, "contract": CONTRACT_VERSION,
                     "data_signature": signature, "config": cfg}
-        if summary["run_config"] != expected or checkpoint["run_config"] != expected:
+        if any(canonical_run(run) != canonical_run(expected) for run in (summary["run_config"], checkpoint["run_config"])):
             raise ValueError(f"{ip} configuration/data differ from this comparison")
         score = float(checkpoint["val_dice"])
         if not np.isfinite(score) or score != summary["best_val_dice"]:
@@ -254,13 +326,18 @@ def load_run(args, cfg, verify_dataset=True, require_completed=False):
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
         expected_epochs = run["config"]["training"]["epochs"]
         if (not summary.get("completed") or summary.get("last_epoch") != expected_epochs
-                or summary.get("run_config") != run
+                or canonical_run(summary.get("run_config", {})) != canonical_run(run)
                 or summary.get("best_val_dice") != checkpoint["val_dice"]):
             raise ValueError("Training summary does not match the completed run and best checkpoint")
     saved_cfg = run["config"]
+    spec = checkpoint_spec(run)
     device = resolve_device(args.device)
     model = build_model(args.model, ip_mode=ip, config=saved_cfg["model"],
-                        patch_size=saved_cfg["training"]["patch_size"], variant=variant)
+                        patch_size=saved_cfg["training"]["patch_size"], variant=variant, improvement_spec=spec)
+    if variant.startswith("meta-") and verify_dataset:
+        check_stats_file(directory, run["metadata_stats"])
+    model.improvement_spec = spec
+    model.metadata_stats = run.get("metadata_stats")
     model.load_state_dict(checkpoint["model"])
     model.to(device).eval()
     return model, saved_cfg, ip, directory, device, file_digest(checkpoint_path)
@@ -275,56 +352,134 @@ def evaluate(args, cfg):
         raise ValueError("Test requires the input selected using validation")
     settings = saved_cfg["training"]
     threshold = saved_cfg["inference"]["threshold"]
-    dataset = MAMA_MIA_Dataset(cfg["paths"]["splits_metadata_csv"],
-                               cfg["paths"]["processed_npz_dir"], args.split, ip)
+    paths = cfg["paths"]
+    dataset = MAMA_MIA_Dataset(paths["splits_metadata_csv"], paths["processed_npz_dir"], args.split, ip)
     destination = directory / args.split
     destination.mkdir(parents=True, exist_ok=True)
+    vectors, stats = None, model.metadata_stats
+    if stats is not None:
+        vectors, _ = timing_vectors(paths, stats)
+    diagnostics = getattr(args, "timing_diagnostics", False)
+    if diagnostics and stats is None:
+        raise ValueError("Timing diagnostics require a metadata variant")
+    signature = data_signature(cfg)
+    size_path = directory / "train_size_threshold.json"
+    if size_path.exists():
+        size_record = json.loads(size_path.read_text())
+        if size_record["data_signature"] != signature:
+            raise ValueError("Training size threshold belongs to another dataset")
+    else:
+        size_record = {"data_signature": signature, "quartile_mm3": train_volume_quartile(paths)}
+        save_json(size_path, size_record)
+    quartile = size_record["quartile_mm3"]
     lock = {"checkpoint_sha256": checkpoint_hash, "ip": ip, "threshold": threshold,
             "patch_size": settings["patch_size"], "overlap": settings["sw_overlap"],
-            "data_signature": data_signature(cfg)}
+            "sw_batch_size": settings["sw_batch_size"], "data_signature": signature,
+            "spec_sha256": json_hash(model.improvement_spec), "small_threshold_mm3": quartile}
     if variant != "baseline":
         lock["variant"] = variant
+    if stats is not None:
+        lock.update(metadata_stats_sha256=json_hash(stats), sidecar_sha256=stats["sidecar_sha256"])
     lock_path = destination / "evaluation_config.json"
     if lock_path.exists() and json.loads(lock_path.read_text(encoding="utf-8")) != lock:
         raise ValueError("Evaluation output already belongs to a different locked checkpoint")
     save_json(lock_path, lock)
-    records = []
-    for index in range(len(dataset)):
-        item = dataset[index]
-        with torch.inference_mode():
-            logits = predict_logits(model, item["image"].unsqueeze(0), device,
-                                    settings["patch_size"], settings["sw_batch_size"],
-                                    settings["sw_overlap"])
-        probability = logits[0, 0].sigmoid().numpy()
-        prediction = (probability >= threshold).astype(np.uint8)
-        case_id = str(item["patient_id"])
-        with np.load(Path(cfg["paths"]["processed_npz_dir"]) / f"{case_id}.npz") as geometry:
-            scores = segmentation_metrics(prediction, item["mask"][0].numpy(),
-                                           geometry["spacing"][::-1])
-            write_prediction(probability, geometry, destination / f"{case_id}_prob.nii.gz")
-            write_prediction(prediction, geometry, destination / f"{case_id}_mask.nii.gz")
-        records.append({"patient_id": case_id, "dataset": item.get("dataset", "unknown"), **scores})
-        print(f"[{index + 1}/{len(dataset)}] {case_id} Dice={scores['dice']:.4f}", flush=True)
-    frame = pd.DataFrame(records)
-    frame.to_csv(destination / "metrics.csv", index=False)
-    grouped = frame.groupby("dataset")[["dice", "hd95_mm"]].agg(
-        lambda values: values.to_numpy().mean())
-    grouped["cases"] = frame.groupby("dataset").size()
-    grouped.to_csv(destination / "metrics_by_cohort.csv")
-    print(frame[["dice", "hd95_mm"]].mean().to_string())
+
+    conditions = {"observed": vectors}
+    if diagnostics:
+        conditions["all_missing"] = {i: [0., 1.] for i in vectors}
+        for seed in range(20):
+            conditions[f"permutation_{seed:02d}"] = permute_observed(dataset.metadata, vectors, seed)
+    gates_requested = getattr(args, "gate_diagnostics", False)
+    if gates_requested and variant != "dual-gated":
+        raise ValueError("Gate diagnostics require --variant dual-gated")
+    gate_records = []
+    deltas = []
+    for condition, inputs in conditions.items():
+        records = []
+        folder = destination if condition == "observed" else destination / "diagnostics" / condition
+        folder.mkdir(parents=True, exist_ok=True)
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
+        for index in range(len(dataset)):
+            item = dataset[index]
+            case_id = str(item["patient_id"])
+            timing = torch.tensor([inputs[case_id]], dtype=torch.float32) if inputs is not None else None
+            start = time.perf_counter()
+            with torch.inference_mode():
+                logits = predict_logits(model, item["image"].unsqueeze(0), device,
+                                        settings["patch_size"], settings["sw_batch_size"],
+                                        settings["sw_overlap"], metadata=timing)
+            elapsed = time.perf_counter() - start
+            probability = logits[0, 0].float().sigmoid().numpy()
+            prediction = (probability >= threshold).astype(np.uint8)
+            truth = item["mask"][0].numpy()
+            with np.load(Path(paths["processed_npz_dir"]) / f"{case_id}.npz") as geometry:
+                scores = segmentation_metrics(prediction, truth, geometry["spacing"][::-1])
+                scores.update(case_diagnostics(prediction, truth, geometry["spacing"], quartile))
+                if condition == "observed":
+                    write_prediction(probability, geometry, destination / f"{case_id}_prob.nii.gz")
+                    write_prediction(prediction, geometry, destination / f"{case_id}_mask.nii.gz")
+            if inputs is not None:
+                scores["timing_group"] = "missing" if vectors[case_id][1] else "observed"
+            if gates_requested:
+                # Fixed central patch independent of labels and predictions.
+                from monai.transforms import ResizeWithPadOrCrop
+                central = ResizeWithPadOrCrop(settings["patch_size"])(item["image"])
+                gate_records.extend({"patient_id": case_id, **row} for row in
+                                    model.gate_statistics(central.unsqueeze(0).to(device)))
+            records.append({"patient_id": case_id, "dataset": item["dataset"], "seconds": elapsed, **scores})
+            print(f"[{index + 1}/{len(dataset)}] {condition} {case_id} Dice={scores['dice']:.4f}", flush=True)
+        frame = pd.DataFrame(records)
+        frame.to_csv(folder / "metrics.csv", index=False)
+        for key, name in (("dataset", "cohort"), ("size_group", "size"), ("timing_group", "timing")):
+            if key in frame:
+                grouped_metrics(frame, key).to_csv(folder / f"metrics_by_{name}.csv", index=False)
+        if condition == "observed":
+            reference = frame.set_index("patient_id")
+            profile_path = directory / "resource_profile.json"
+            profile = json.loads(profile_path.read_text()) if profile_path.exists() else {}
+            profile[args.split] = {"median_seconds": frame.seconds.median(), "p95_seconds": frame.seconds.quantile(.95),
+                                   "peak_process_ram_bytes": peak_ram(),
+                                   "peak_infer_vram_bytes": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else 0}
+            save_json(profile_path, profile)
+        else:
+            paired = frame.set_index("patient_id").loc[reference.index]
+            hd = paired.hd95_mm.to_numpy()
+            ref_hd = reference.hd95_mm.to_numpy()
+            finite = np.isfinite(hd) & np.isfinite(ref_hd)
+            deltas.append({"condition": condition, "cases": len(frame),
+                           "mean_delta_dice": float((paired.dice-reference.dice).mean()),
+                           "mean_hd95_mm": hd.mean(), "hd95_inf_cases": int(np.isinf(hd).sum()),
+                           "paired_finite_cases": int(finite.sum()),
+                           "paired_finite_delta_hd95_mm": (hd[finite]-ref_hd[finite]).mean() if finite.any() else np.nan})
+    if gate_records:
+        pd.DataFrame(gate_records).to_csv(destination / "gate_statistics_center_patch.csv", index=False)
+    if diagnostics:
+        pd.DataFrame(deltas).to_csv(destination / "diagnostics" / "summary.csv", index=False)
 
 
 def infer(args, cfg):
-    model, saved_cfg, ip, _, device, _ = load_run(args, cfg, verify_dataset=False)
+    model, saved_cfg, ip, _, device, checkpoint_hash = load_run(args, cfg, verify_dataset=False)
     item = LoadNPZd(ip, require_mask=False)({"npz_path": str(args.case)})
     settings = saved_cfg["training"]
+    timing = None
+    metadata_path = getattr(args, "metadata_json", None)
+    if model.metadata_stats is not None:
+        timing = inference_timing(metadata_path, model.metadata_stats)
+    elif metadata_path is not None:
+        raise ValueError("--metadata-json requires a timing-conditioned checkpoint")
     with torch.inference_mode():
         logits = predict_logits(model, item["image"].unsqueeze(0), device,
                                 settings["patch_size"], settings["sw_batch_size"],
-                                settings["sw_overlap"])
+                                settings["sw_overlap"], metadata=timing)
     probability = logits[0, 0].sigmoid().numpy()
     destination = Path(args.output)
     destination.mkdir(parents=True, exist_ok=True)
+    save_json(destination / "inference_record.json",
+              {"case": str(args.case), "variant": model.improvement_spec["variant"],
+               "timing_missing": bool(timing[0, 1]) if timing is not None else None,
+               "checkpoint_sha256": checkpoint_hash, "spec_sha256": json_hash(model.improvement_spec)})
     with np.load(args.case, allow_pickle=False) as geometry:
         write_prediction(probability, geometry, destination / "probability.nii.gz")
         mask = (probability >= saved_cfg["inference"]["threshold"]).astype(np.uint8)
@@ -334,6 +489,8 @@ def infer(args, cfg):
 def smoke_test(args, cfg):
     from scripts.smoke_baseline import run_smoke_test
 
+    if resolve_device(args.device).type == "cpu":
+        torch.set_num_threads(min(4, torch.get_num_threads()))
     print(json.dumps(run_smoke_test(args.device, improvements=getattr(args, "improvements", False)), indent=2))
 
 
@@ -343,23 +500,26 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True)
     smoke = subparsers.add_parser("smoke-test", help="Synthetic NIfTI to train/validation/export on CPU or CUDA")
     smoke.add_argument("--device", default=None)
-    smoke.add_argument("--improvements", action="store_true", help="Also exercise dual encoders and the boundary head")
+    smoke.add_argument("--improvements", action="store_true", help="Exercise all five improvement branches, resume and mask-free inference")
     smoke.set_defaults(handler=smoke_test)
     prep = subparsers.add_parser("preprocess", help="All phases to full-volume two-channel cases")
     prep.add_argument("--rebuild-splits", action="store_true")
     prep.add_argument("--overwrite", action="store_true")
     prep.set_defaults(handler=preprocess)
     training = subparsers.add_parser("train", help="Train or resume a baseline or M1 improvement")
-    training.add_argument("--boundary-weight", type=float, default=0.2,
+    training.add_argument("--boundary-weight", type=float, default=None,
                           help="Auxiliary loss coefficient for --variant boundary")
-    training.add_argument("--boundary-radius", type=int, default=1,
+    training.add_argument("--boundary-radius", type=int, default=None,
                           help="Boundary band radius in full-volume voxels")
     selection = subparsers.add_parser("select-input", help="Choose IP by M1 validation Dice")
     selection.set_defaults(handler=select_input)
     evaluation = subparsers.add_parser("evaluate", help="Full-volume Dice/HD95 and NIfTI predictions")
+    evaluation.add_argument("--gate-diagnostics", action="store_true")
+    evaluation.add_argument("--timing-diagnostics", action="store_true")
     evaluation.add_argument("--split", choices=["val", "test"], default="test")
     inference = subparsers.add_parser("infer", help="Predict a processed case without a mask")
     inference.add_argument("--case", type=Path, required=True)
+    inference.add_argument("--metadata-json", type=Path)
     inference.add_argument("--output", type=Path, required=True)
     for command, handler in ((training, train), (evaluation, evaluate), (inference, infer)):
         command.add_argument("--model", choices=["M1", "M2", "M3"], required=True)
