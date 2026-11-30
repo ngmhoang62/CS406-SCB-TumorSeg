@@ -231,3 +231,36 @@ def test_improvements_train_resume_reload_and_evaluate(improvement_data, variant
 def test_improvement_variants_are_on_m1():
     with pytest.raises(ValueError, match="implemented on M1"):
         build_model("M2", ip_mode="IP3", variant="boundary")
+
+
+def test_boundary_from_mask_matches_full_volume_reference():
+    from scipy import ndimage
+
+    def _naive_ref(mask, radius):
+        b = mask[0].astype(np.uint8)
+        size = 2 * radius + 1
+        d = ndimage.maximum_filter(b, size=size, mode="nearest")
+        e = ndimage.minimum_filter(b, size=size, mode="nearest")
+        return (d != e)[None].astype(np.uint8)
+
+    cases = []
+    # 1. Centered interior blob
+    m1 = np.zeros((1, 20, 22, 24), dtype=np.uint8)
+    m1[:, 6:13, 7:15, 8:16] = 1
+    cases.append(m1)
+    # 2. Border-touching mask (z=0, y=H-1, x=0)
+    m2 = np.zeros((1, 16, 18, 20), dtype=np.uint8)
+    m2[:, 0:4, 14:18, 0:5] = 1
+    cases.append(m2)
+    # 3. Disconnected multi-component mask
+    m3 = np.zeros((1, 20, 22, 24), dtype=np.uint8)
+    m3[:, 2:5, 3:6, 4:7] = 1
+    m3[:, 14:18, 15:19, 17:21] = 1
+    cases.append(m3)
+    # 4. All-zeros and all-ones
+    cases.append(np.zeros((1, 12, 12, 12), dtype=np.uint8))
+    cases.append(np.ones((1, 12, 12, 12), dtype=np.uint8))
+
+    for m in cases:
+        for r in (1, 2):
+            np.testing.assert_array_equal(boundary_from_mask(m, r), _naive_ref(m, r))

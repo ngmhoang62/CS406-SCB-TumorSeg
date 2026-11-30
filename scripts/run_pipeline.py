@@ -1,6 +1,7 @@
 """Entry point for preprocessing, baseline training, selection and inference."""
 
 import argparse
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -27,7 +28,7 @@ from src.evaluation.reporting import case_diagnostics, grouped_metrics, train_vo
 from src.losses import BoundaryAuxiliaryLoss, DiceBCELoss
 from src.models import MODEL_VARIANTS, build_model, validate_patch_size
 from src.preprocessing import CONTRACT_VERSION, preprocess_case, run_step1_pipeline, save_case
-from src.utils.config import load_config, resolve_device, seed_everything
+from src.utils.config import load_config, now_gmt7, resolve_device, seed_everything
 
 
 def file_digest(path):
@@ -168,7 +169,40 @@ def run_directory(cfg, model, ip, variant="baseline"):
     return Path(cfg["paths"]["outputs_dir"]) / name
 
 
+def _resolve_cache_rate(requested_rate, ip_mode, cache_dtype, boundary_aux):
+    rate = max(0.0, min(1.0, float(requested_rate)))
+    if rate <= 0.0:
+        return 0.0
+    try:
+        import psutil
+        mem = psutil.virtual_memory()
+        total_gb = mem.total / (1024 ** 3)
+        avail_gb = mem.available / (1024 ** 3)
+    except Exception:
+        return rate
+    channels = 2 if ip_mode in {"IP3", "IP3_multi"} else 1
+    if cache_dtype == "float16":
+        est_gb = 34.0 if channels == 1 else 62.0
+        if boundary_aux:
+            est_gb += 14.0
+    else:
+        est_gb = 72.0 if channels == 1 else 120.0
+        if boundary_aux:
+            est_gb += 24.0
+    safe_budget_gb = max(0.0, min(total_gb - 19.0, avail_gb - 13.0))
+    if safe_budget_gb <= 0.0:
+        return 0.0
+    return round(min(rate, safe_budget_gb / est_gb), 2)
+
+
 def train(args, cfg):
+    cfg = copy.deepcopy(cfg)
+    if getattr(args, "batch_size", None) is not None:
+        cfg["training"]["batch_size"] = int(args.batch_size)
+    if getattr(args, "sw_batch_size", None) is not None:
+        cfg["training"]["sw_batch_size"] = int(args.sw_batch_size)
+    if getattr(args, "grad_accum", None) is not None:
+        cfg["training"]["grad_accum_steps"] = int(args.grad_accum)
     variant = getattr(args, "variant", "baseline")
     if variant != "baseline" and args.ip != "IP3":
         raise ValueError("Improvement experiments require explicit --ip IP3")
@@ -178,6 +212,7 @@ def train(args, cfg):
         if ip != selected_ip:
             raise ValueError(f"Backbone comparison must use selected input {selected_ip}")
     training = cfg["training"]
+    grad_accum_steps = int(training.get("grad_accum_steps", 1))
     patch_size = tuple(training["patch_size"])
     validate_patch_size(args.model, patch_size, cfg["model"])
     spec = resolve_improvement_spec(variant, cfg)
@@ -195,6 +230,22 @@ def train(args, cfg):
             stats = torch.load(previous, map_location="cpu", weights_only=True)["run_config"]["metadata_stats"]
             check_stats_file(directory, stats)
         vectors, stats = timing_vectors(cfg["paths"], stats)
+    summary_path = directory / "run_summary.json"
+    if summary_path.exists():
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        expected = {"model": args.model, "ip": ip, "contract": CONTRACT_VERSION,
+                    "data_signature": signature, "config": cfg,
+                    "improvement_spec": spec, "spec_version": 1}
+        if variant != "baseline":
+            expected["variant"] = variant
+        if variant == "boundary":
+            expected.update(boundary_weight=spec["weight"], boundary_radius=spec["radius"])
+        if stats is not None:
+            expected["metadata_stats"] = stats
+        if (_is_completed_run(summary, training["epochs"], expected)
+                and canonical_run(summary.get("run_config", {})) == canonical_run(expected)):
+            print(f"[{now_gmt7()}] [SKIP] {directory.name} completed", flush=True)
+            return
     device = resolve_device(args.device)
     model = build_model(args.model, ip_mode=ip, config=cfg["model"], patch_size=patch_size,
                         variant=variant, improvement_spec=spec).to(device)
@@ -202,21 +253,37 @@ def train(args, cfg):
     boundary_weight = spec.get("weight", 0.2)
     boundary_radius = spec.get("radius", 1)
     criterion = BoundaryAuxiliaryLoss(boundary_weight) if boundary_aux else DiceBCELoss()
+    cache_dtype = training.get("cache_dtype", "float32")
+    effective_cache_rate = _resolve_cache_rate(training["cache_rate"], ip, cache_dtype, boundary_aux)
+    val_interval = training.get("val_interval", 1)
+    early_patience = training.get("early_stopping_patience", 0)
+    early_min_ep = training.get("early_stopping_min_epochs", 0)
+    print(
+        f"[{now_gmt7()}] [TRAIN] {args.model}/{ip}/{variant} | device={device} | "
+        f"batch={training['batch_size']}x{training['patches_per_case']} (accum={grad_accum_steps}) | "
+        f"val_interval={val_interval} (sw_batch={training['sw_batch_size']}, overlap={training['sw_overlap']}) | "
+        f"early_stop={early_patience} (min_ep={early_min_ep}) | "
+        f"cache_rate={effective_cache_rate} ({cache_dtype})",
+        flush=True,
+    )
     loaders = build_loaders(
         cfg["paths"]["splits_metadata_csv"], cfg["paths"]["processed_npz_dir"],
         ip_mode=ip, batch_size=training["batch_size"], patch_size=patch_size,
-        num_workers=cfg["project"]["num_workers"], cache_rate=training["cache_rate"],
+        num_workers=cfg["project"]["num_workers"], cache_rate=effective_cache_rate,
         seed=cfg["project"]["seed"],
         positive_patch_probability=training["positive_patch_probability"],
         patches_per_case=training["patches_per_case"],
-        boundary_aux=boundary_aux, boundary_radius=boundary_radius, metadata_vectors=vectors,
+        boundary_aux=boundary_aux, boundary_radius=boundary_radius, cache_dtype=cache_dtype, metadata_vectors=vectors,
         metadata_dropout=spec.get("dropout_probability", 0),
         spatial_transform_mode=training.get("spatial_transform_mode",
                                             "case_before_crop" if variant == "global-context" else "patch_after_crop"),
         context_max_dim=spec.get("max_input_dim"),
+        cache_num_workers=training.get("cache_num_workers"), val_num_workers=training.get("val_num_workers", 0),
     )
-    optimizer = torch.optim.AdamW(model.parameters(), lr=training["lr"],
-                                  weight_decay=training["weight_decay"])
+    adamw_kwargs = {"lr": training["lr"], "weight_decay": training["weight_decay"]}
+    if device.type == "cuda":
+        adamw_kwargs["fused"] = True
+    optimizer = torch.optim.AdamW(model.parameters(), **adamw_kwargs)
     scheduler = LinearWarmupCosineAnnealingLR(
         optimizer, warmup_epochs=training["warmup_epochs"], max_epochs=training["epochs"])
     trainer = Trainer(
@@ -224,6 +291,11 @@ def train(args, cfg):
         use_amp=training["use_amp"], val_roi_size=patch_size,
         sw_batch_size=training["sw_batch_size"], sw_overlap=training["sw_overlap"],
         prob_threshold=cfg["inference"]["threshold"],
+        val_interval=val_interval,
+        early_stopping_patience=early_patience,
+        early_stopping_min_epochs=early_min_ep,
+        save_last_every=training.get("save_last_every", 1),
+        grad_accum_steps=grad_accum_steps,
     )
     run_config = {"model": args.model, "ip": ip, "contract": CONTRACT_VERSION,
                   "data_signature": signature, "config": cfg}
@@ -264,7 +336,6 @@ def train(args, cfg):
     profile = json.loads(profile_path.read_text()) if profile_path.exists() else {}
     if "train_peak_vram_bytes" in history:
         profile.update(context_encodes=int(history.context_encodes.sum()),
-                       median_train_gpu_ms_per_step=float(history.train_gpu_ms_per_step.median()),
                        train_peak_vram_bytes=int(history.train_peak_vram_bytes.max()),
                        train_median_seconds_per_step=float(history.train_seconds_per_step.median()))
     profile.update(parameters=provenance["parameters"], device=str(device), peak_process_ram_bytes=peak_ram())
@@ -281,6 +352,16 @@ def json_hash(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def _is_completed_run(summary, expected_epochs, run_cfg):
+    if not summary.get("completed"):
+        return False
+    last = summary.get("last_epoch")
+    if summary.get("stopped_early"):
+        settings = run_cfg.get("config", {}).get("training", {})
+        return settings.get("early_stopping_patience", 0) > 0 and settings.get("early_stopping_min_epochs", 0) <= last <= expected_epochs
+    return last == expected_epochs
+
+
 def select_input(args, cfg):
     signature = data_signature(cfg)
     candidates = []
@@ -288,10 +369,10 @@ def select_input(args, cfg):
         directory = run_directory(cfg, "M1", ip)
         summary = json.loads((directory / "run_summary.json").read_text(encoding="utf-8"))
         checkpoint = torch.load(directory / "best.pt", map_location="cpu", weights_only=True)
-        if not summary["completed"] or summary["last_epoch"] != cfg["training"]["epochs"]:
-            raise ValueError(f"{ip} training is incomplete")
         expected = {"model": "M1", "ip": ip, "contract": CONTRACT_VERSION,
                     "data_signature": signature, "config": cfg}
+        if not _is_completed_run(summary, cfg["training"]["epochs"], expected):
+            raise ValueError(f"{ip} training is incomplete")
         if any(canonical_run(run) != canonical_run(expected) for run in (summary["run_config"], checkpoint["run_config"])):
             raise ValueError(f"{ip} configuration/data differ from this comparison")
         score = float(checkpoint["val_dice"])
@@ -325,7 +406,7 @@ def load_run(args, cfg, verify_dataset=True, require_completed=False):
             raise ValueError("Test requires a completed training run")
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
         expected_epochs = run["config"]["training"]["epochs"]
-        if (not summary.get("completed") or summary.get("last_epoch") != expected_epochs
+        if (not _is_completed_run(summary, expected_epochs, run)
                 or canonical_run(summary.get("run_config", {})) != canonical_run(run)
                 or summary.get("best_val_dice") != checkpoint["val_dice"]):
             raise ValueError("Training summary does not match the completed run and best checkpoint")
@@ -351,6 +432,7 @@ def evaluate(args, cfg):
             and ip != resolve_ip("selected", cfg)):
         raise ValueError("Test requires the input selected using validation")
     settings = saved_cfg["training"]
+    eval_overlap = saved_cfg["inference"].get("sw_overlap", settings["sw_overlap"])
     threshold = saved_cfg["inference"]["threshold"]
     paths = cfg["paths"]
     dataset = MAMA_MIA_Dataset(paths["splits_metadata_csv"], paths["processed_npz_dir"], args.split, ip)
@@ -373,7 +455,7 @@ def evaluate(args, cfg):
         save_json(size_path, size_record)
     quartile = size_record["quartile_mm3"]
     lock = {"checkpoint_sha256": checkpoint_hash, "ip": ip, "threshold": threshold,
-            "patch_size": settings["patch_size"], "overlap": settings["sw_overlap"],
+            "patch_size": settings["patch_size"], "overlap": eval_overlap,
             "sw_batch_size": settings["sw_batch_size"], "data_signature": signature,
             "spec_sha256": json_hash(model.improvement_spec), "small_threshold_mm3": quartile}
     if variant != "baseline":
@@ -409,7 +491,7 @@ def evaluate(args, cfg):
             with torch.inference_mode():
                 logits = predict_logits(model, item["image"].unsqueeze(0), device,
                                         settings["patch_size"], settings["sw_batch_size"],
-                                        settings["sw_overlap"], metadata=timing)
+                                        eval_overlap, metadata=timing)
             elapsed = time.perf_counter() - start
             probability = logits[0, 0].float().sigmoid().numpy()
             prediction = (probability >= threshold).astype(np.uint8)
@@ -463,6 +545,7 @@ def infer(args, cfg):
     model, saved_cfg, ip, _, device, checkpoint_hash = load_run(args, cfg, verify_dataset=False)
     item = LoadNPZd(ip, require_mask=False)({"npz_path": str(args.case)})
     settings = saved_cfg["training"]
+    eval_overlap = saved_cfg["inference"].get("sw_overlap", settings["sw_overlap"])
     timing = None
     metadata_path = getattr(args, "metadata_json", None)
     if model.metadata_stats is not None:
@@ -472,8 +555,8 @@ def infer(args, cfg):
     with torch.inference_mode():
         logits = predict_logits(model, item["image"].unsqueeze(0), device,
                                 settings["patch_size"], settings["sw_batch_size"],
-                                settings["sw_overlap"], metadata=timing)
-    probability = logits[0, 0].sigmoid().numpy()
+                                eval_overlap, metadata=timing)
+    probability = logits[0, 0].float().sigmoid().cpu().numpy()
     destination = Path(args.output)
     destination.mkdir(parents=True, exist_ok=True)
     save_json(destination / "inference_record.json",
@@ -511,6 +594,12 @@ def main():
                           help="Auxiliary loss coefficient for --variant boundary")
     training.add_argument("--boundary-radius", type=int, default=None,
                           help="Boundary band radius in full-volume voxels")
+    training.add_argument("--batch-size", type=int, default=None,
+                          help="Optional override for training batch_size")
+    training.add_argument("--grad-accum", type=int, default=None,
+                          help="Optional gradient accumulation steps to preserve effective batch size")
+    training.add_argument("--sw-batch-size", type=int, default=None,
+                          help="Optional override for sliding-window validation batch_size")
     selection = subparsers.add_parser("select-input", help="Choose IP by M1 validation Dice")
     selection.set_defaults(handler=select_input)
     evaluation = subparsers.add_parser("evaluate", help="Full-volume Dice/HD95 and NIfTI predictions")

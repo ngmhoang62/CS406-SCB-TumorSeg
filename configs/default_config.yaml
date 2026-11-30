@@ -27,6 +27,7 @@ training:
   patches_per_case: 1
   positive_patch_probability: 0.5
   cache_rate: 0.0
+  cache_dtype: float32
   epochs: 120
   warmup_epochs: 5
   lr: 0.0003
@@ -34,5 +35,10 @@ training:
   use_amp: true
   sw_batch_size: 1
   sw_overlap: 0.5
+  val_interval: 1
+  save_last_every: 1
+  early_stopping_patience: 0
+  early_stopping_min_epochs: 0
 inference:
   threshold: 0.5
+  sw_overlap: 0.5

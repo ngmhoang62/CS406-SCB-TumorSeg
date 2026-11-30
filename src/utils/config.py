@@ -1,5 +1,6 @@
 """Repository-relative configuration and reproducibility."""
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import random
 
@@ -8,6 +9,12 @@ import torch
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+GMT7 = timezone(timedelta(hours=7))
+
+
+def now_gmt7():
+    """Return current timestamp in dd-mm-yyyy HH:MM:SS (GMT+7)."""
+    return datetime.now(GMT7).strftime("%d-%m-%Y %H:%M:%S")
 
 
 def load_config(config_path="configs/default_config.yaml"):

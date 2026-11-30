@@ -7,8 +7,8 @@ import pandas as pd
 import torch
 from monai.data import CacheDataset, DataLoader, list_data_collate
 from monai.transforms import (
-    Compose, MapTransform, RandCropByPosNegLabeld, RandFlipd, RandRotate90d,
-    RandScaleIntensityd, SpatialPadd,
+    Compose, MapTransform, RandFlipd, RandRotate90d,
+    RandScaleIntensityd, RandomizableTransform, SpatialPadd,
 )
 
 from src.preprocessing.full_volume import CONTRACT_VERSION
@@ -23,33 +23,94 @@ IP_CHANNELS = {
 
 
 class LoadNPZd(MapTransform):
-    def __init__(self, ip_mode, require_mask=True, boundary_radius=None):
+    def __init__(self, ip_mode, require_mask=True, boundary_radius=None, cache_dtype="float32"):
         super().__init__(["npz_path"])
         if ip_mode not in IP_CHANNELS:
             raise ValueError(f"Unknown ip_mode {ip_mode!r}")
+        if cache_dtype not in {"float16", "float32"}:
+            raise ValueError("cache_dtype must be float16 or float32")
         self.channels = IP_CHANNELS[ip_mode]
         self.require_mask = require_mask
         self.boundary_radius = boundary_radius
+        self.cache_dtype = cache_dtype
 
     def __call__(self, item):
         result = dict(item)
         path = result.pop("npz_path")
+        img_dtype = np.float16 if self.cache_dtype == "float16" else np.float32
+        mask_dtype = np.uint8 if self.cache_dtype == "float16" else np.float32
         with np.load(path, allow_pickle=False) as data:
             if "contract_version" not in data or str(data["contract_version"]) != CONTRACT_VERSION:
                 raise ValueError(f"{path}: regenerate this case using full-volume preprocessing")
             image = data["image"]
             if image.ndim != 4 or image.shape[0] != 2 or not np.isfinite(image).all():
                 raise ValueError(f"{path}: expected a finite image (2,D,H,W)")
-            result["image"] = torch.from_numpy(image[self.channels].astype(np.float32))
+            result["image"] = torch.from_numpy(image[self.channels].astype(img_dtype))
             if self.require_mask:
                 mask = data["mask"]
-                if mask.shape != (1, *image.shape[1:]) or not np.isin(mask, [0, 1]).all():
+                if mask.shape != (1, *image.shape[1:]) or not ((mask == 0) | (mask == 1)).all():
                     raise ValueError(f"{path}: mask must be binary and aligned with the image")
-                result["mask"] = torch.from_numpy(mask.astype(np.float32))
+                result["mask"] = torch.from_numpy(mask.astype(mask_dtype))
                 if self.boundary_radius is not None:
                     boundary = boundary_from_mask(mask, self.boundary_radius)
-                    result["boundary"] = torch.from_numpy(boundary.astype(np.float32))
+                    result["boundary"] = torch.from_numpy(boundary.astype(mask_dtype))
         return result
+
+
+class PrecomputeFgCoordsd(MapTransform):
+    """Cache foreground coordinates once after SpatialPadd to avoid scanning 20M+ background voxels per epoch."""
+
+    def __init__(self, label_key="mask"):
+        super().__init__([label_key])
+        self.label_key = label_key
+
+    def __call__(self, item):
+        result = dict(item)
+        fg = torch.nonzero(result[self.label_key][0] > 0, as_tuple=False)
+        result[f"{self.label_key}_fg_coords"] = fg.to(torch.int16)
+        return result
+
+
+class FastRandCropByPosNegLabeld(RandomizableTransform, MapTransform):
+    """O(1) per-patch positive/negative 3D crop producing contiguous float32 patches."""
+
+    def __init__(self, keys, label_key="mask", spatial_size=(96, 96, 96), pos=0.5, num_samples=1):
+        RandomizableTransform.__init__(self, prob=1.0)
+        MapTransform.__init__(self, keys)
+        self.label_key = label_key
+        self.spatial_size = tuple(int(s) for s in spatial_size)
+        self.pos_prob = float(pos)
+        self.num_samples = int(num_samples)
+        self._fg_key = f"{label_key}_fg_coords"
+
+    def __call__(self, item):
+        shape = item[self.keys[0]].shape[1:]
+        fg_coords = item.get(self._fg_key)
+        has_fg = fg_coords is not None and fg_coords.numel() > 0
+        patches = []
+        for _ in range(self.num_samples):
+            if has_fg and self.R.random() < self.pos_prob:
+                idx = int(self.R.randint(0, fg_coords.shape[0]))
+                center = fg_coords[idx].tolist()
+                starts = [
+                    int(self.R.randint(max(0, c - p + 1), min(dim - p, c) + 1))
+                    for c, dim, p in zip(center, shape, self.spatial_size)
+                ]
+            else:
+                starts = [
+                    0 if dim == p else int(self.R.randint(0, dim - p + 1))
+                    for dim, p in zip(shape, self.spatial_size)
+                ]
+            z0, y0, x0 = starts
+            z1, y1, x1 = z0 + self.spatial_size[0], y0 + self.spatial_size[1], x0 + self.spatial_size[2]
+            patch = {
+                k: v for k, v in item.items()
+                if k != self._fg_key and k not in self.keys
+            }
+            for key in self.keys:
+                patch[key] = item[key][:, z0:z1, y0:y1, x0:x1].contiguous().to(torch.float32)
+            patches.append(patch)
+        return patches
 
 
 class MAMA_MIA_Dataset(CacheDataset):
@@ -59,7 +120,7 @@ class MAMA_MIA_Dataset(CacheDataset):
                  patch_size=(96, 96, 96), augment=True, cache_rate=0.0, seed=42,
                  positive_patch_probability=0.5, patches_per_case=2,
                  boundary_aux=False, boundary_radius=1, metadata_vectors=None, metadata_dropout=0.0,
-                 spatial_transform_mode="patch_after_crop", context_max_dim=None):
+                 spatial_transform_mode="patch_after_crop", context_max_dim=None, cache_dtype="float32", cache_num_workers=None):
         if split not in {"train", "val", "test"}:
             raise ValueError("split must be train, val or test")
         if not 0 <= positive_patch_probability <= 1 or patches_per_case < 1:
@@ -92,7 +153,11 @@ class MAMA_MIA_Dataset(CacheDataset):
         if context_max_dim is not None and not case_first:
             raise ValueError("Global context requires case_before_crop")
         use_boundary = boundary_aux and split == "train"
-        transforms = [LoadNPZd(ip_mode, boundary_radius=boundary_radius if use_boundary else None)]
+        transforms = [LoadNPZd(
+            ip_mode,
+            boundary_radius=boundary_radius if use_boundary else None,
+            cache_dtype=cache_dtype,
+        )]
         if split == "train":
             if patch_size is None or len(patch_size) != 3 or min(patch_size) < 1:
                 raise ValueError("Training patch_size must contain three positive sizes")
@@ -103,10 +168,10 @@ class MAMA_MIA_Dataset(CacheDataset):
                 transforms.append(DropTiming(metadata_dropout))
             patch_transforms = [
                 SpatialPadd(keys, spatial_size=patch_size),
-                RandCropByPosNegLabeld(
+                PrecomputeFgCoordsd(label_key="mask"),
+                FastRandCropByPosNegLabeld(
                     keys, label_key="mask", spatial_size=patch_size,
-                    pos=positive_patch_probability, neg=1 - positive_patch_probability,
-                    num_samples=patches_per_case,
+                    pos=positive_patch_probability, num_samples=patches_per_case,
                 ),
             ]
             if not case_first:
@@ -123,8 +188,9 @@ class MAMA_MIA_Dataset(CacheDataset):
                                               patches_per_case, context_max_dim))
         transform = Compose(transforms)
         transform.set_random_state(seed=seed)
-        super().__init__(records, transform, cache_rate=cache_rate, num_workers=1,
-                         progress=False, copy_cache=True)
+        c_workers = 1 if cache_num_workers is None else max(1, int(cache_num_workers))
+        super().__init__(records, transform, cache_rate=cache_rate, num_workers=c_workers,
+                         progress=False, copy_cache=False)
         self.metadata = frame
 
 
@@ -132,7 +198,8 @@ def build_loaders(metadata_csv, npz_dir, ip_mode="IP3", batch_size=2,
                   patch_size=(96, 96, 96), num_workers=0, cache_rate=0.0, seed=42,
                   positive_patch_probability=0.5, patches_per_case=2,
                   boundary_aux=False, boundary_radius=1, metadata_vectors=None, metadata_dropout=0.0,
-                 spatial_transform_mode="patch_after_crop", context_max_dim=None):
+                 spatial_transform_mode="patch_after_crop", context_max_dim=None, cache_dtype="float32", cache_num_workers=None, val_num_workers=0):
+    c_workers = max(1, int(num_workers)) if cache_num_workers is None else max(1, int(cache_num_workers))
     datasets = {
         split: MAMA_MIA_Dataset(
             metadata_csv, npz_dir, split, ip_mode, patch_size=patch_size,
@@ -142,17 +209,19 @@ def build_loaders(metadata_csv, npz_dir, ip_mode="IP3", batch_size=2,
             boundary_aux=boundary_aux, boundary_radius=boundary_radius,
             metadata_vectors=metadata_vectors, metadata_dropout=metadata_dropout,
             spatial_transform_mode=spatial_transform_mode, context_max_dim=context_max_dim,
+            cache_dtype=cache_dtype, cache_num_workers=c_workers,
         )
         for split in ("train", "val")
     }
-    return {
-        split: DataLoader(
+    loaders = {}
+    for split, dataset in datasets.items():
+        split_workers = num_workers if split == "train" else max(0, int(val_num_workers))
+        loaders[split] = DataLoader(
             dataset, batch_size=batch_size if split == "train" else 1,
-            shuffle=split == "train", num_workers=num_workers,
-            pin_memory=torch.cuda.is_available(),
-            persistent_workers=num_workers > 0,
+            shuffle=split == "train", num_workers=split_workers,
+            pin_memory=torch.cuda.is_available() and split == "train",
+            persistent_workers=split_workers > 0,
             collate_fn=collate_cases if split == "train" and spatial_transform_mode == "case_before_crop" else list_data_collate,
             generator=torch.Generator().manual_seed(seed),
         )
-        for split, dataset in datasets.items()
-    }
+    return loaders
