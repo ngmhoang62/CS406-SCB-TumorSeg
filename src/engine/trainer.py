@@ -9,6 +9,7 @@ import pandas as pd
 import torch
 from torch.optim.lr_scheduler import LRScheduler
 
+from src.utils.config import now_gmt7
 from .inference import predict_logits
 
 
@@ -34,7 +35,10 @@ class LinearWarmupCosineAnnealingLR(LRScheduler):
 class Trainer:
     def __init__(self, model, optimizer, criterion, scheduler=None, device=None,
                  use_amp=True, grad_clip=1.0, val_roi_size=(96, 96, 96),
-                 sw_batch_size=1, sw_overlap=0.5, prob_threshold=0.5):
+                 sw_batch_size=1, sw_overlap=0.5, prob_threshold=0.5,
+                 val_interval=1, early_stopping_patience=0,
+                 early_stopping_min_epochs=0, save_last_every=1,
+                 grad_accum_steps=1):
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.model = model.to(self.device)
         self.optimizer, self.criterion, self.scheduler = optimizer, criterion, scheduler
@@ -45,46 +49,76 @@ class Trainer:
             raise ValueError("Move the model to the training device before constructing its optimizer")
         self.amp_enabled = bool(use_amp and self.device.type == "cuda" and
                                 torch.cuda.is_bf16_supported())
+        if self.device.type == "cuda":
+            torch.backends.cudnn.benchmark = True
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
         self.grad_clip = grad_clip
         self.val_roi_size = tuple(val_roi_size)
         self.sw_batch_size, self.sw_overlap = sw_batch_size, sw_overlap
         if not 0 < prob_threshold < 1:
             raise ValueError("prob_threshold must be between zero and one")
         self.prob_threshold = prob_threshold
+        self.val_interval = max(1, int(val_interval))
+        self.early_stopping_patience = max(0, int(early_stopping_patience))
+        self.early_stopping_min_epochs = max(0, int(early_stopping_min_epochs))
+        self.save_last_every = max(1, int(save_last_every))
+        self.grad_accum_steps = max(1, int(grad_accum_steps))
 
     def _epoch(self, loader, training):
         self.model.train(training)
-        loss_sum, dice_sum, count = 0.0, 0.0, 0
-        for batch in loader:
-            # Validation inputs, targets and stitched outputs remain on CPU.
-            device = self.device if training else torch.device("cpu")
-            image = batch["image"].to(device, dtype=torch.float32)
-            target = batch["mask"].to(device, dtype=torch.float32)
+        acc_device = self.device if self.device.type == "cuda" else torch.device("cpu")
+        loss_sum = torch.zeros((), dtype=torch.float64, device=acc_device)
+        dice_sum = torch.zeros((), dtype=torch.float64, device=acc_device)
+        count = 0
+        num_batches = len(loader) if hasattr(loader, "__len__") else None
+        accum = self.grad_accum_steps if training else 1
+        if training:
+            self.optimizer.zero_grad(set_to_none=True)
+        step = 0
+        for step, batch in enumerate(loader, 1):
             if training:
-                self.optimizer.zero_grad(set_to_none=True)
+                image = batch["image"].to(self.device, dtype=torch.float32, non_blocking=True)
+                target = batch["mask"].to(self.device, dtype=torch.float32, non_blocking=True)
+            else:
+                image = batch["image"]
+                target = batch["mask"]
             with torch.set_grad_enabled(training):
                 with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16,
                                     enabled=self.amp_enabled):
                     if training:
                         outputs = self.model(image)
                     else:
-                        outputs = predict_logits(self.model, image, self.device,
-                                                 self.val_roi_size, self.sw_batch_size,
-                                                 self.sw_overlap)
+                        outputs = predict_logits(
+                            self.model, image, self.device,
+                            self.val_roi_size, self.sw_batch_size,
+                            self.sw_overlap,
+                            stitch_on_device=(self.device.type == "cuda"),
+                        )
+                        target = target.to(outputs.device, dtype=torch.float32, non_blocking=True)
                     if isinstance(outputs, dict):
                         if "boundary" not in batch:
                             raise ValueError("Boundary training requires a boundary-enabled training loader")
-                        boundary = batch["boundary"].to(device, dtype=torch.float32)
+                        boundary = batch["boundary"].to(target.device, dtype=torch.float32, non_blocking=True)
                         loss = self.criterion(outputs, target, boundary)
                     else:
                         loss = self.criterion(outputs, target)
                 if not torch.isfinite(loss):
                     raise FloatingPointError("Non-finite loss")
                 if training:
-                    loss.backward()
-                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip,
-                                                   error_if_nonfinite=True)
-                    self.optimizer.step()
+                    if accum == 1:
+                        window_len = 1
+                    elif num_batches is not None:
+                        chunk_start = ((step - 1) // accum) * accum
+                        window_len = min(accum, num_batches - chunk_start)
+                    else:
+                        window_len = accum
+                    (loss if window_len == 1 else loss / window_len).backward()
+                    if (step % accum == 0) or (num_batches is not None and step == num_batches):
+                        torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip,
+                                                       error_if_nonfinite=True)
+                        self.optimizer.step()
+                        self.optimizer.zero_grad(set_to_none=True)
             logits = outputs["seg"] if isinstance(outputs, dict) else outputs
             pred = logits.detach().float().sigmoid() >= self.prob_threshold
             truth = target.bool()
@@ -92,12 +126,18 @@ class Trainer:
             denominator = pred.sum(dims) + truth.sum(dims)
             dice = torch.where(denominator > 0,
                                2 * (pred & truth).sum(dims) / denominator.clamp_min(1), 1.0)
-            count += image.shape[0]
-            loss_sum += loss.item() * image.shape[0]
-            dice_sum += dice.sum().item()
+            batch_n = image.shape[0]
+            count += batch_n
+            loss_sum = loss_sum + loss.detach().to(acc_device, dtype=torch.float64) * batch_n
+            dice_sum = dice_sum + dice.sum().to(acc_device, dtype=torch.float64)
+        if training and num_batches is None and count > 0 and (step % accum != 0):
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip,
+                                           error_if_nonfinite=True)
+            self.optimizer.step()
+            self.optimizer.zero_grad(set_to_none=True)
         if not count:
             raise ValueError("Empty loader")
-        return {"loss": loss_sum / count, "dice": dice_sum / count}
+        return {"loss": float((loss_sum / count).item()), "dice": float((dice_sum / count).item())}
 
     @staticmethod
     def _atomic_torch_save(data, path):
@@ -114,10 +154,26 @@ class Trainer:
         output_dir.mkdir(parents=True, exist_ok=True)
         last_path, best_path = output_dir / "last.pt", output_dir / "best.pt"
         history_path = output_dir / "history.csv"
+        summary_path = output_dir / "run_summary.json"
         history, best_dice, best_epoch, start_epoch = [], -1.0, 0, 0
+        stopped_early = False
         run_config = run_config or {}
         if not resume and any(p.exists() for p in (last_path, best_path, history_path)):
             raise FileExistsError(f"Existing run at {output_dir}; choose a fresh output directory")
+        if resume and summary_path.exists():
+            existing_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            if existing_summary.get("completed") and existing_summary.get("stopped_early"):
+                if existing_summary.get("run_config") != run_config:
+                    raise ValueError("Checkpoint configuration differs; use a fresh output directory")
+                print(
+                    f"[{now_gmt7()}] [SKIP] {output_dir.name} already completed "
+                    f"(stopped_early at ep {existing_summary.get('last_epoch')}, "
+                    f"best_val_dice={existing_summary.get('best_val_dice', 0):.4f})",
+                    flush=True,
+                )
+                if history_path.exists():
+                    return pd.read_csv(history_path)
+                return pd.DataFrame(history)
         if resume and (last_path.exists() or best_path.exists()):
             checkpoints = [torch.load(p, map_location="cpu", weights_only=True)
                            for p in (last_path, best_path) if p.exists()]
@@ -126,7 +182,7 @@ class Trainer:
                 raise ValueError("Checkpoint configuration differs; use a fresh output directory")
             self.model.load_state_dict(checkpoint["model"])
             self.optimizer.load_state_dict(checkpoint["optimizer"])
-            if self.scheduler is not None:
+            if self.scheduler is not None and checkpoint.get("scheduler") is not None:
                 self.scheduler.load_state_dict(checkpoint["scheduler"])
             start_epoch = checkpoint["epoch"]
             best_dice, best_epoch = checkpoint["best_dice"], checkpoint["best_epoch"]
@@ -135,39 +191,82 @@ class Trainer:
                 history = frame.loc[frame.epoch <= start_epoch].to_dict("records")
             if start_epoch > epochs:
                 raise ValueError("Checkpoint epoch exceeds configured training duration")
+            if start_epoch == epochs:
+                print(
+                    f"[{now_gmt7()}] [SKIP] {output_dir.name} already finished "
+                    f"{epochs}/{epochs} epochs (best_val_dice={best_dice:.4f}@ep{best_epoch})",
+                    flush=True,
+                )
+            elif start_epoch > 0:
+                print(
+                    f"[{now_gmt7()}] [RESUME] {output_dir.name} from epoch {start_epoch}/{epochs} "
+                    f"(best_val_dice={best_dice:.4f}@ep{best_epoch})",
+                    flush=True,
+                )
+        last_epoch = start_epoch
         for epoch in range(start_epoch, epochs):
             start = time.time()
             lr = self.optimizer.param_groups[0]["lr"]
             train = self._epoch(train_loader, True)
-            with torch.no_grad():
-                val = self._epoch(val_loader, False)
             if self.scheduler is not None:
                 self.scheduler.step()
-            improved = val["dice"] > best_dice
-            if improved:
-                best_dice, best_epoch = val["dice"], epoch + 1
+            last_epoch = epoch + 1
+            do_val = (last_epoch % self.val_interval == 0) or (last_epoch == epochs)
+            improved = False
+            if do_val:
+                with torch.no_grad():
+                    val = self._epoch(val_loader, False)
+                improved = val["dice"] > best_dice
+                if improved:
+                    best_dice, best_epoch = val["dice"], last_epoch
+                val_loss, val_dice = val["loss"], val["dice"]
+                if (self.early_stopping_patience > 0 and
+                        last_epoch < epochs and
+                        last_epoch >= self.early_stopping_min_epochs and
+                        best_epoch > 0 and
+                        (last_epoch - best_epoch) >= self.early_stopping_patience):
+                    stopped_early = True
+            else:
+                val_loss, val_dice = float("nan"), float("nan")
             history.append({
-                "epoch": epoch + 1, "lr": lr,
+                "epoch": last_epoch, "lr": lr,
                 "train_loss": train["loss"], "train_dice": train["dice"],
-                "val_loss": val["loss"], "val_dice": val["dice"],
+                "val_loss": val_loss, "val_dice": val_dice,
             })
-            checkpoint = {
-                "epoch": epoch + 1, "model": self.model.state_dict(),
-                "optimizer": self.optimizer.state_dict(),
-                "scheduler": self.scheduler.state_dict() if self.scheduler else None,
-                "val_dice": val["dice"], "best_dice": best_dice,
-                "best_epoch": best_epoch, "run_config": run_config,
-            }
-            # Persist the best checkpoint before advancing last.pt.
-            if improved:
-                self._atomic_torch_save(checkpoint, best_path)
+            save_last = do_val or (last_epoch % self.save_last_every == 0) or (last_epoch == epochs) or stopped_early
+            if improved or save_last:
+                checkpoint = {
+                    "epoch": last_epoch, "model": self.model.state_dict(),
+                    "optimizer": self.optimizer.state_dict(),
+                    "scheduler": self.scheduler.state_dict() if self.scheduler else None,
+                    "val_dice": val_dice if do_val else best_dice,
+                    "best_dice": best_dice,
+                    "best_epoch": best_epoch, "run_config": run_config,
+                }
+                if improved:
+                    self._atomic_torch_save(checkpoint, best_path)
+                if save_last:
+                    self._atomic_torch_save(checkpoint, last_path)
             pd.DataFrame(history).to_csv(history_path, index=False)
-            self._atomic_torch_save(checkpoint, last_path)
-            print(f"Epoch {epoch + 1}/{epochs} | {time.time() - start:.1f}s | "
-                  f"train_loss={train['loss']:.4f} | val_dice={val['dice']:.4f}", flush=True)
+            elapsed = time.time() - start
+            ts = now_gmt7()
+            if do_val:
+                print(f"[{ts}] Epoch {last_epoch}/{epochs} | {elapsed:.1f}s | "
+                      f"train_loss={train['loss']:.4f} | val_dice={val_dice:.4f} (best={best_dice:.4f}@ep{best_epoch})",
+                      flush=True)
+            else:
+                print(f"[{ts}] Epoch {last_epoch}/{epochs} | {elapsed:.1f}s | "
+                      f"train_loss={train['loss']:.4f} | train_dice={train['dice']:.4f}",
+                      flush=True)
+            if stopped_early:
+                print(f"[{ts}] [EARLY STOPPING] No val_dice improvement for {last_epoch - best_epoch} epochs "
+                      f"(patience={self.early_stopping_patience}, min_epochs={self.early_stopping_min_epochs}). "
+                      f"Stopping at epoch {last_epoch}/{epochs}.", flush=True)
+                break
         summary = {"best_val_dice": best_dice, "best_epoch": best_epoch,
-                   "last_epoch": epochs, "completed": True, "run_config": run_config}
+                   "last_epoch": last_epoch, "completed": True,
+                   "stopped_early": stopped_early, "run_config": run_config}
         temporary = output_dir / "run_summary.tmp"
         temporary.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-        temporary.replace(output_dir / "run_summary.json")
+        temporary.replace(summary_path)
         return pd.DataFrame(history)
