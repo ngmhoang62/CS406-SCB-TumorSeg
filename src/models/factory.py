@@ -5,8 +5,9 @@ from .attention_unet3d import SCBAttentionUNet3D
 from .nnunet3d import NNUNet3D
 from .swin_unetr3d import SCBSwinUNETR3D
 
+from .improvements import VARIANTS as MODEL_VARIANTS, resolve_improvement_spec
+
 IP_MODE_TO_CHANNELS = {name: len(indices) for name, indices in IP_CHANNELS.items()}
-MODEL_VARIANTS = ("baseline", "dual-add", "dual-gated", "boundary")
 
 
 def resolve_in_channels(ip_mode=None, in_channels=None):
@@ -21,7 +22,7 @@ def resolve_in_channels(ip_mode=None, in_channels=None):
 
 
 def build_model(arch, in_channels=None, ip_mode=None, config=None, patch_size=(96, 96, 96),
-                variant="baseline"):
+                variant="baseline", *, improvement_spec=None):
     cfg = config or {}
     channels = resolve_in_channels(ip_mode, in_channels)
     key = arch.upper()
@@ -29,10 +30,16 @@ def build_model(arch, in_channels=None, ip_mode=None, config=None, patch_size=(9
         raise ValueError(f"Unknown model variant {variant!r}")
     if variant != "baseline" and key != "M1":
         raise ValueError("The improvement variants are implemented on M1")
+    spec = improvement_spec or resolve_improvement_spec(variant, cfg)
+    if spec["variant"] != variant:
+        raise ValueError("Improvement spec does not match variant")
+    if variant != "baseline" and channels != 2:
+        raise ValueError("Improvement variants require IP3 with two channels")
     if key == "M1":
         fusion = {"dual-add": "add", "dual-gated": "gated"}.get(variant, "concat")
         return NNUNet3D(channels, cfg.get("nnunet_features", (32, 64, 128, 256, 320, 320)),
-                        encoder_fusion=fusion, boundary_aux=variant == "boundary")
+                        encoder_fusion=fusion, boundary_aux=variant == "boundary",
+                        spec=spec)
     if key == "M2":
         return SCBAttentionUNet3D(channels, cfg.get("attention_channels", (32, 64, 128, 256, 320)))
     if key == "M3":

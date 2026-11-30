@@ -11,6 +11,7 @@ from torch.optim.lr_scheduler import LRScheduler
 
 from src.utils.config import now_gmt7
 from .inference import predict_logits
+from src.models.improvements import canonical_run
 
 
 class LinearWarmupCosineAnnealingLR(LRScheduler):
@@ -30,6 +31,17 @@ class LinearWarmupCosineAnnealingLR(LRScheduler):
                        max(1, self.max_epochs - self.warmup_epochs - 1))
         return [self.min_lr + (base - self.min_lr) * (1 + math.cos(math.pi * progress)) / 2
                 for base in self.base_lrs]
+
+
+def forward_patches(model, image, batch):
+    if getattr(model, "context", None) is not None:
+        cases = [model.context.encode(small.to(image.device).unsqueeze(0), geometry)
+                 for small, geometry in zip(batch["global_images"], batch["global_geometry"])]
+        return model(image, context_features=cases, patch_geometry=batch["patch_to_full"],
+                     case_index=batch["case_index"])
+    if getattr(model, "conditioner", None) is not None:
+        return model(image, metadata=batch["metadata"].to(image.device))
+    return model(image)
 
 
 class Trainer:
@@ -71,6 +83,8 @@ class Trainer:
         loss_sum = torch.zeros((), dtype=torch.float64, device=acc_device)
         dice_sum = torch.zeros((), dtype=torch.float64, device=acc_device)
         count = 0
+        seg_sum = boundary_sum = 0.0
+        context_encodes = 0
         num_batches = len(loader) if hasattr(loader, "__len__") else None
         accum = self.grad_accum_steps if training else 1
         if training:
@@ -78,6 +92,7 @@ class Trainer:
         step = 0
         for step, batch in enumerate(loader, 1):
             if training:
+                context_encodes += len(batch.get("global_images", ()))
                 image = batch["image"].to(self.device, dtype=torch.float32, non_blocking=True)
                 target = batch["mask"].to(self.device, dtype=torch.float32, non_blocking=True)
             else:
@@ -87,20 +102,23 @@ class Trainer:
                 with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16,
                                     enabled=self.amp_enabled):
                     if training:
-                        outputs = self.model(image)
+                        outputs = forward_patches(self.model, image, batch)
                     else:
                         outputs = predict_logits(
                             self.model, image, self.device,
                             self.val_roi_size, self.sw_batch_size,
                             self.sw_overlap,
-                            stitch_on_device=(self.device.type == "cuda"),
+                            stitch_on_device=(self.device.type == "cuda"), metadata=batch.get("metadata"),
                         )
                         target = target.to(outputs.device, dtype=torch.float32, non_blocking=True)
                     if isinstance(outputs, dict):
                         if "boundary" not in batch:
                             raise ValueError("Boundary training requires a boundary-enabled training loader")
                         boundary = batch["boundary"].to(target.device, dtype=torch.float32, non_blocking=True)
-                        loss = self.criterion(outputs, target, boundary)
+                        seg_term, boundary_term = self.criterion.components(outputs, target, boundary)
+                        loss = seg_term + self.criterion.boundary_weight * boundary_term
+                        seg_sum += seg_term.detach().item() * len(image)
+                        boundary_sum += boundary_term.detach().item() * len(image)
                     else:
                         loss = self.criterion(outputs, target)
                 if not torch.isfinite(loss):
@@ -137,7 +155,13 @@ class Trainer:
             self.optimizer.zero_grad(set_to_none=True)
         if not count:
             raise ValueError("Empty loader")
-        return {"loss": float((loss_sum / count).item()), "dice": float((dice_sum / count).item())}
+        result = {"loss": float((loss_sum / count).item()), "dice": float((dice_sum / count).item())}
+        if training:
+            result["context_encodes"] = context_encodes
+            if hasattr(self.criterion, "boundary_weight"):
+                result.update(seg_loss=seg_sum / count, boundary_loss=boundary_sum / count,
+                              total_loss=result["loss"], boundary_weight=self.criterion.boundary_weight)
+        return result
 
     @staticmethod
     def _atomic_torch_save(data, path):
@@ -149,7 +173,7 @@ class Trainer:
             temporary.unlink(missing_ok=True)
 
     def fit(self, train_loader, val_loader, epochs, output_dir, run_config=None,
-            resume=True):
+            resume=True, provenance=None):
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         last_path, best_path = output_dir / "last.pt", output_dir / "best.pt"
@@ -163,7 +187,7 @@ class Trainer:
         if resume and summary_path.exists():
             existing_summary = json.loads(summary_path.read_text(encoding="utf-8"))
             if existing_summary.get("completed") and existing_summary.get("stopped_early"):
-                if existing_summary.get("run_config") != run_config:
+                if canonical_run(existing_summary.get("run_config", {})) != canonical_run(run_config):
                     raise ValueError("Checkpoint configuration differs; use a fresh output directory")
                 print(
                     f"[{now_gmt7()}] [SKIP] {output_dir.name} already completed "
@@ -178,7 +202,7 @@ class Trainer:
             checkpoints = [torch.load(p, map_location="cpu", weights_only=True)
                            for p in (last_path, best_path) if p.exists()]
             checkpoint = max(checkpoints, key=lambda entry: entry["epoch"])
-            if checkpoint["run_config"] != run_config:
+            if canonical_run(checkpoint["run_config"]) != canonical_run(run_config):
                 raise ValueError("Checkpoint configuration differs; use a fresh output directory")
             self.model.load_state_dict(checkpoint["model"])
             self.optimizer.load_state_dict(checkpoint["optimizer"])
@@ -186,7 +210,9 @@ class Trainer:
                 self.scheduler.load_state_dict(checkpoint["scheduler"])
             start_epoch = checkpoint["epoch"]
             best_dice, best_epoch = checkpoint["best_dice"], checkpoint["best_epoch"]
-            if history_path.exists():
+            if "history" in checkpoint:
+                history = checkpoint["history"]
+            elif history_path.exists():
                 frame = pd.read_csv(history_path)
                 history = frame.loc[frame.epoch <= start_epoch].to_dict("records")
             if start_epoch > epochs:
@@ -207,7 +233,15 @@ class Trainer:
         for epoch in range(start_epoch, epochs):
             start = time.time()
             lr = self.optimizer.param_groups[0]["lr"]
+            if self.device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(self.device)
+            train_start = time.perf_counter()
+            if self.device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(self.device)
+            train_start = time.perf_counter()
             train = self._epoch(train_loader, True)
+            train_seconds = time.perf_counter() - train_start
+            train_peak = torch.cuda.max_memory_allocated(self.device) if self.device.type == "cuda" else 0
             if self.scheduler is not None:
                 self.scheduler.step()
             last_epoch = epoch + 1
@@ -230,12 +264,17 @@ class Trainer:
                 val_loss, val_dice = float("nan"), float("nan")
             history.append({
                 "epoch": last_epoch, "lr": lr,
+                "train_seconds": train_seconds, "train_seconds_per_step": train_seconds / len(train_loader),
+                "train_peak_vram_bytes": train_peak, "context_encodes": train.get("context_encodes", 0),
+                **{f"train_{key}": train[key] for key in ("seg_loss", "boundary_loss", "total_loss") if key in train},
+                **({"boundary_weight": train["boundary_weight"]} if "boundary_weight" in train else {}),
                 "train_loss": train["loss"], "train_dice": train["dice"],
                 "val_loss": val_loss, "val_dice": val_dice,
             })
             save_last = do_val or (last_epoch % self.save_last_every == 0) or (last_epoch == epochs) or stopped_early
             if improved or save_last:
                 checkpoint = {
+                    "provenance": provenance or {},
                     "epoch": last_epoch, "model": self.model.state_dict(),
                     "optimizer": self.optimizer.state_dict(),
                     "scheduler": self.scheduler.state_dict() if self.scheduler else None,

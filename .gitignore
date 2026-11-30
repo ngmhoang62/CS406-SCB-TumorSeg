@@ -54,6 +54,8 @@ outputs/baseline/
 outputs/pytest_baseline/
 outputs/pytest_improvements/
 outputs/baseline_smoke/
+outputs/improvements/
+data/metadata/conditioning_metadata_v1.*
 
 # IDE & OS files
 .vscode/

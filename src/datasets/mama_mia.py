@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-from monai.data import CacheDataset, DataLoader
+from monai.data import CacheDataset, DataLoader, list_data_collate
 from monai.transforms import (
     Compose, MapTransform, RandFlipd, RandRotate90d,
     RandScaleIntensityd, RandomizableTransform, SpatialPadd,
@@ -13,6 +13,8 @@ from monai.transforms import (
 
 from src.preprocessing.full_volume import CONTRACT_VERSION
 from .boundary import boundary_from_mask
+from .context import CasePatches, collate_cases
+from .metadata import DropTiming
 
 IP_CHANNELS = {
     "IP1": [0], "IP2": [1], "IP3": [0, 1],
@@ -117,8 +119,8 @@ class MAMA_MIA_Dataset(CacheDataset):
     def __init__(self, metadata_csv, npz_dir, split="train", ip_mode="IP3",
                  patch_size=(96, 96, 96), augment=True, cache_rate=0.0, seed=42,
                  positive_patch_probability=0.5, patches_per_case=2,
-                 boundary_aux=False, boundary_radius=1,
-                 cache_dtype="float32", cache_num_workers=None):
+                 boundary_aux=False, boundary_radius=1, metadata_vectors=None, metadata_dropout=0.0,
+                 spatial_transform_mode="patch_after_crop", context_max_dim=None, cache_dtype="float32", cache_num_workers=None):
         if split not in {"train", "val", "test"}:
             raise ValueError("split must be train, val or test")
         if not 0 <= positive_patch_probability <= 1 or patches_per_case < 1:
@@ -143,6 +145,13 @@ class MAMA_MIA_Dataset(CacheDataset):
             records.append({"patient_id": str(row["patient_id"]),
                             "dataset": str(row.get("dataset", "unknown")),
                             "npz_path": str(path)})
+            if metadata_vectors is not None:
+                records[-1]["metadata"] = torch.tensor(metadata_vectors[str(row["patient_id"])], dtype=torch.float32)
+        if spatial_transform_mode not in ("patch_after_crop", "case_before_crop"):
+            raise ValueError("Invalid spatial_transform_mode")
+        case_first = spatial_transform_mode == "case_before_crop"
+        if context_max_dim is not None and not case_first:
+            raise ValueError("Global context requires case_before_crop")
         use_boundary = boundary_aux and split == "train"
         transforms = [LoadNPZd(
             ip_mode,
@@ -155,7 +164,9 @@ class MAMA_MIA_Dataset(CacheDataset):
             keys = ["image", "mask"]
             if use_boundary:
                 keys.append("boundary")
-            transforms += [
+            if metadata_dropout:
+                transforms.append(DropTiming(metadata_dropout))
+            patch_transforms = [
                 SpatialPadd(keys, spatial_size=patch_size),
                 PrecomputeFgCoordsd(label_key="mask"),
                 FastRandCropByPosNegLabeld(
@@ -163,6 +174,8 @@ class MAMA_MIA_Dataset(CacheDataset):
                     pos=positive_patch_probability, num_samples=patches_per_case,
                 ),
             ]
+            if not case_first:
+                transforms += patch_transforms
             if augment:
                 transforms += [RandFlipd(keys, prob=0.5, spatial_axis=axis) for axis in range(3)]
                 planes = next(((a, b) for a, b in [(0, 1), (0, 2), (1, 2)]
@@ -170,6 +183,9 @@ class MAMA_MIA_Dataset(CacheDataset):
                 if planes is not None:
                     transforms.append(RandRotate90d(keys, prob=0.3, spatial_axes=planes))
                 transforms.append(RandScaleIntensityd(["image"], factors=0.1, prob=0.5))
+            if case_first:
+                transforms.append(CasePatches(keys, patch_size, positive_patch_probability,
+                                              patches_per_case, context_max_dim))
         transform = Compose(transforms)
         transform.set_random_state(seed=seed)
         c_workers = 1 if cache_num_workers is None else max(1, int(cache_num_workers))
@@ -181,9 +197,8 @@ class MAMA_MIA_Dataset(CacheDataset):
 def build_loaders(metadata_csv, npz_dir, ip_mode="IP3", batch_size=2,
                   patch_size=(96, 96, 96), num_workers=0, cache_rate=0.0, seed=42,
                   positive_patch_probability=0.5, patches_per_case=2,
-                  boundary_aux=False, boundary_radius=1,
-                  cache_dtype="float32", cache_num_workers=None,
-                  val_num_workers=0):
+                  boundary_aux=False, boundary_radius=1, metadata_vectors=None, metadata_dropout=0.0,
+                 spatial_transform_mode="patch_after_crop", context_max_dim=None, cache_dtype="float32", cache_num_workers=None, val_num_workers=0):
     c_workers = max(1, int(num_workers)) if cache_num_workers is None else max(1, int(cache_num_workers))
     datasets = {
         split: MAMA_MIA_Dataset(
@@ -192,6 +207,8 @@ def build_loaders(metadata_csv, npz_dir, ip_mode="IP3", batch_size=2,
             positive_patch_probability=positive_patch_probability,
             patches_per_case=patches_per_case,
             boundary_aux=boundary_aux, boundary_radius=boundary_radius,
+            metadata_vectors=metadata_vectors, metadata_dropout=metadata_dropout,
+            spatial_transform_mode=spatial_transform_mode, context_max_dim=context_max_dim,
             cache_dtype=cache_dtype, cache_num_workers=c_workers,
         )
         for split in ("train", "val")
@@ -204,6 +221,7 @@ def build_loaders(metadata_csv, npz_dir, ip_mode="IP3", batch_size=2,
             shuffle=split == "train", num_workers=split_workers,
             pin_memory=torch.cuda.is_available() and split == "train",
             persistent_workers=split_workers > 0,
+            collate_fn=collate_cases if split == "train" and spatial_transform_mode == "case_before_crop" else list_data_collate,
             generator=torch.Generator().manual_seed(seed),
         )
     return loaders

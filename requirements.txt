@@ -6,7 +6,8 @@ scikit-learn
 pandas
 openpyxl
 pyyaml
-monai>=1.4,<1.6
+monai==1.5.1
 dynamic-network-architectures==0.3.1
 einops
+psutil
 pytest
