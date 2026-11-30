@@ -416,3 +416,145 @@ def test_preprocessing_geometry_and_mask_independence(tmp_path):
     assert sitk.DICOMOrientImageFilter_GetOrientationFromDirectionCosines(
         tuple(second["direction"])) == "RAS"
     assert set(np.unique(second["mask"])) <= {0, 1}
+
+
+def test_float16_cache_fast_crop_and_val_interval_with_early_stopping(cases, tmp_path):
+    folder, csv = cases
+    loaders = build_loaders(
+        csv, folder, ip_mode="IP3", patch_size=(8, 8, 8), batch_size=1,
+        patches_per_case=2, cache_rate=1.0, cache_dtype="float16",
+    )
+    train_batch = next(iter(loaders["train"]))
+    assert train_batch["image"].dtype == torch.float32
+    assert train_batch["mask"].dtype == torch.float32
+    assert train_batch["image"].shape == (2, 2, 8, 8, 8)
+    model = build_model("M2", ip_mode="IP3", config={"attention_channels": [4, 8, 16]})
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    trainer = Trainer(
+        model, optimizer, DiceBCELoss(), device="cpu", val_roi_size=(8, 8, 8),
+        sw_batch_size=2, val_interval=2, early_stopping_patience=2,
+        early_stopping_min_epochs=4, save_last_every=2,
+    )
+    run_dir = tmp_path / "early_stop_run"
+    run_cfg = {"model": "M2", "ip": "IP3", "contract": CONTRACT_VERSION,
+               "config": {"training": {"epochs": 10, "early_stopping_patience": 2,
+                                       "early_stopping_min_epochs": 4}}}
+    history = trainer.fit(loaders["train"], loaders["val"], 10, run_dir, run_config=run_cfg)
+    assert np.isnan(history.loc[0, "val_dice"])
+    assert not np.isnan(history.loc[1, "val_dice"])
+    summary = json.loads((run_dir / "run_summary.json").read_text(encoding="utf-8"))
+    assert summary["completed"] is True
+    if summary["stopped_early"]:
+        assert summary["last_epoch"] < 10
+    # Re-running fit after early stopping should return immediately without exceeding last_epoch.
+    resumed = trainer.fit(loaders["train"], loaders["val"], 10, run_dir, run_config=run_cfg)
+    assert len(resumed) == len(history)
+    # Selection/load_run completion helper accepts early-stopped runs when patience > 0.
+    from scripts.run_pipeline import _is_completed_run
+    stopped_summary = {"completed": True, "stopped_early": True, "last_epoch": 6}
+    assert _is_completed_run(stopped_summary, 10, run_cfg) is True
+    assert _is_completed_run({"completed": True, "stopped_early": False, "last_epoch": 6}, 10, run_cfg) is False
+
+
+def test_gmt7_timestamp_and_ram_safe_cache_rate(monkeypatch):
+    import re
+    import psutil
+    from scripts.run_pipeline import _resolve_cache_rate
+    from src.utils.config import now_gmt7
+
+    assert re.match(r"^\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2}$", now_gmt7())
+    fake_mem = type("Mem", (), {"total": 53 * 1024 ** 3, "available": 49 * 1024 ** 3})()
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: fake_mem)
+    assert _resolve_cache_rate(1.0, "IP1", "float16", False) == 1.0
+    assert _resolve_cache_rate(1.0, "IP3", "float16", False) <= 0.56
+    assert _resolve_cache_rate(1.0, "IP3", "float16", True) <= 0.46
+
+
+def test_grad_accum_val_workers_and_instant_skip(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import pandas as pd
+    import yaml
+    import scripts.run_pipeline as rp
+    from scripts.run_pipeline import data_signature, save_json, train
+    from src.datasets import build_loaders
+    from src.engine import Trainer
+    from src.losses import DiceBCELoss
+    from src.models import build_model
+    from src.preprocessing import CONTRACT_VERSION
+
+    npz_dir = tmp_path / "npz"
+    npz_dir.mkdir()
+    rows = []
+    for idx in range(5):
+        case_id = f"CASE_{idx:03d}"
+        split = "train" if idx < 3 else "val"
+        image = np.random.default_rng(idx).normal(size=(2, 32, 32, 32)).astype(np.float32)
+        mask = np.zeros((1, 32, 32, 32), dtype=np.uint8)
+        mask[:, 12:20, 12:20, 12:20] = 1
+        np.savez(
+            npz_dir / f"{case_id}.npz",
+            image=image,
+            mask=mask,
+            affine=np.eye(4, dtype=np.float32),
+            spacing=np.array([1.0, 1.0, 1.0], dtype=np.float32),
+            contract_version=np.array(CONTRACT_VERSION),
+        )
+        rows.append({"patient_id": case_id, "split": split, "dataset": "TEST"})
+    meta_csv = tmp_path / "splits.csv"
+    pd.DataFrame(rows).to_csv(meta_csv, index=False)
+
+    loaders = build_loaders(
+        meta_csv, npz_dir, ip_mode="IP3", batch_size=1, patch_size=(32, 32, 32),
+        num_workers=2, cache_rate=1.0, seed=42, patches_per_case=1,
+        cache_dtype="float16",
+    )
+    assert loaders["train"].num_workers == 2
+    assert loaders["val"].num_workers == 0
+    assert loaders["val"].persistent_workers is False
+
+    cfg = yaml.safe_load(Path("configs/default_config.yaml").read_text(encoding="utf-8"))
+    cfg["paths"].update({
+        "splits_metadata_csv": str(meta_csv),
+        "processed_npz_dir": str(npz_dir),
+        "outputs_dir": str(tmp_path / "out"),
+    })
+    cfg["model"]["nnunet_features"] = [8, 16, 32]
+    cfg["training"].update({
+        "patch_size": [32, 32, 32], "batch_size": 1, "patches_per_case": 1,
+        "epochs": 2, "warmup_epochs": 1, "use_amp": False, "sw_batch_size": 1,
+        "val_interval": 1, "save_last_every": 1,
+    })
+
+    model = build_model("M1", ip_mode="IP3", config=cfg["model"], patch_size=(32, 32, 32))
+    before = [p.detach().clone() for p in model.parameters()]
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    trainer = Trainer(model, opt, DiceBCELoss(), device="cpu", use_amp=False,
+                      val_roi_size=(32, 32, 32), grad_accum_steps=2)
+    metrics = trainer._epoch(loaders["train"], training=True)
+    assert np.isfinite(metrics["loss"])
+    assert any(not torch.equal(b, a.detach()) for b, a in zip(before, model.parameters()))
+
+    save_json(npz_dir / "manifest.json", {
+        "signature": rp.preprocessing_signature(cfg),
+        "processed": [r["patient_id"] for r in rows],
+        "errors": {},
+        "complete": True,
+        "case_sha256": {r["patient_id"]: "ok" for r in rows},
+    })
+    run_cfg = {
+        "model": "M1", "ip": "IP3", "contract": CONTRACT_VERSION,
+        "data_signature": data_signature(cfg), "config": cfg,
+    }
+    out_dir = rp.run_directory(cfg, "M1", "IP3")
+    save_json(out_dir / "run_summary.json", {
+        "best_val_dice": 0.5, "best_epoch": 2, "last_epoch": 2,
+        "completed": True, "stopped_early": False, "run_config": run_cfg,
+    })
+
+    def _fail_if_called(*_a, **_kw):
+        raise AssertionError("build_loaders should not be called when skipping completed run")
+
+    monkeypatch.setattr(rp, "build_loaders", _fail_if_called)
+    args = SimpleNamespace(model="M1", ip="IP3", variant="baseline", device="cpu",
+                           batch_size=None, grad_accum=None, sw_batch_size=None)
+    train(args, cfg)
