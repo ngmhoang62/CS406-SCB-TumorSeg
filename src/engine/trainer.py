@@ -35,12 +35,12 @@ class LinearWarmupCosineAnnealingLR(LRScheduler):
 
 def forward_patches(model, image, batch):
     if getattr(model, "context", None) is not None:
-        cases = [model.context.encode(small.to(image.device).unsqueeze(0), geometry)
+        cases = [model.context.encode(small.to(image.device, dtype=torch.float32, non_blocking=True).unsqueeze(0), geometry)
                  for small, geometry in zip(batch["global_images"], batch["global_geometry"])]
         return model(image, context_features=cases, patch_geometry=batch["patch_to_full"],
                      case_index=batch["case_index"])
     if getattr(model, "conditioner", None) is not None:
-        return model(image, metadata=batch["metadata"].to(image.device))
+        return model(image, metadata=batch["metadata"].to(image.device, dtype=torch.float32, non_blocking=True))
     return model(image)
 
 
@@ -233,9 +233,6 @@ class Trainer:
         for epoch in range(start_epoch, epochs):
             start = time.time()
             lr = self.optimizer.param_groups[0]["lr"]
-            if self.device.type == "cuda":
-                torch.cuda.reset_peak_memory_stats(self.device)
-            train_start = time.perf_counter()
             if self.device.type == "cuda":
                 torch.cuda.reset_peak_memory_stats(self.device)
             train_start = time.perf_counter()

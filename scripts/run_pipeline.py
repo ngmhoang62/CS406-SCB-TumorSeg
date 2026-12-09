@@ -169,7 +169,7 @@ def run_directory(cfg, model, ip, variant="baseline"):
     return Path(cfg["paths"]["outputs_dir"]) / name
 
 
-def _resolve_cache_rate(requested_rate, ip_mode, cache_dtype, boundary_aux):
+def _resolve_cache_rate(requested_rate, ip_mode, cache_dtype, boundary_aux, case_first=False):
     rate = max(0.0, min(1.0, float(requested_rate)))
     if rate <= 0.0:
         return 0.0
@@ -189,7 +189,9 @@ def _resolve_cache_rate(requested_rate, ip_mode, cache_dtype, boundary_aux):
         est_gb = 72.0 if channels == 1 else 120.0
         if boundary_aux:
             est_gb += 24.0
-    safe_budget_gb = max(0.0, min(total_gb - 19.0, avail_gb - 13.0))
+    reserve_total = 27.0 if case_first else 19.0
+    reserve_avail = 21.0 if case_first else 13.0
+    safe_budget_gb = max(0.0, min(total_gb - reserve_total, avail_gb - reserve_avail))
     if safe_budget_gb <= 0.0:
         return 0.0
     return round(min(rate, safe_budget_gb / est_gb), 2)
@@ -197,6 +199,10 @@ def _resolve_cache_rate(requested_rate, ip_mode, cache_dtype, boundary_aux):
 
 def train(args, cfg):
     cfg = copy.deepcopy(cfg)
+    if getattr(args, "outputs_dir", None) is not None:
+        cfg["paths"]["outputs_dir"] = str(args.outputs_dir)
+    if getattr(args, "spatial_transform_mode", None) is not None:
+        cfg["training"]["spatial_transform_mode"] = str(args.spatial_transform_mode)
     if getattr(args, "batch_size", None) is not None:
         cfg["training"]["batch_size"] = int(args.batch_size)
     if getattr(args, "sw_batch_size", None) is not None:
@@ -254,14 +260,21 @@ def train(args, cfg):
     boundary_radius = spec.get("radius", 1)
     criterion = BoundaryAuxiliaryLoss(boundary_weight) if boundary_aux else DiceBCELoss()
     cache_dtype = training.get("cache_dtype", "float32")
-    effective_cache_rate = _resolve_cache_rate(training["cache_rate"], ip, cache_dtype, boundary_aux)
+    spatial_mode = training.get(
+        "spatial_transform_mode",
+        "case_before_crop" if variant == "global-context" else "patch_after_crop",
+    )
+    effective_cache_rate = _resolve_cache_rate(
+        training["cache_rate"], ip, cache_dtype, boundary_aux,
+        case_first=(spatial_mode == "case_before_crop"),
+    )
     val_interval = training.get("val_interval", 1)
     early_patience = training.get("early_stopping_patience", 0)
     early_min_ep = training.get("early_stopping_min_epochs", 0)
     print(
         f"[{now_gmt7()}] [TRAIN] {args.model}/{ip}/{variant} | device={device} | "
         f"batch={training['batch_size']}x{training['patches_per_case']} (accum={grad_accum_steps}) | "
-        f"val_interval={val_interval} (sw_batch={training['sw_batch_size']}, overlap={training['sw_overlap']}) | "
+        f"mode={spatial_mode} | val_interval={val_interval} (sw_batch={training['sw_batch_size']}, overlap={training['sw_overlap']}) | "
         f"early_stop={early_patience} (min_ep={early_min_ep}) | "
         f"cache_rate={effective_cache_rate} ({cache_dtype})",
         flush=True,
@@ -275,8 +288,7 @@ def train(args, cfg):
         patches_per_case=training["patches_per_case"],
         boundary_aux=boundary_aux, boundary_radius=boundary_radius, cache_dtype=cache_dtype, metadata_vectors=vectors,
         metadata_dropout=spec.get("dropout_probability", 0),
-        spatial_transform_mode=training.get("spatial_transform_mode",
-                                            "case_before_crop" if variant == "global-context" else "patch_after_crop"),
+        spatial_transform_mode=spatial_mode,
         context_max_dim=spec.get("max_input_dim"),
         cache_num_workers=training.get("cache_num_workers"), val_num_workers=training.get("val_num_workers", 0),
     )
@@ -425,6 +437,9 @@ def load_run(args, cfg, verify_dataset=True, require_completed=False):
 
 
 def evaluate(args, cfg):
+    cfg = copy.deepcopy(cfg)
+    if getattr(args, "outputs_dir", None) is not None:
+        cfg["paths"]["outputs_dir"] = str(args.outputs_dir)
     model, saved_cfg, ip, directory, device, checkpoint_hash = load_run(
         args, cfg, require_completed=args.split == "test")
     variant = getattr(args, "variant", "baseline")
@@ -491,9 +506,10 @@ def evaluate(args, cfg):
             with torch.inference_mode():
                 logits = predict_logits(model, item["image"].unsqueeze(0), device,
                                         settings["patch_size"], settings["sw_batch_size"],
-                                        eval_overlap, metadata=timing)
+                                        eval_overlap, metadata=timing,
+                                        stitch_on_device=(device.type == "cuda"))
             elapsed = time.perf_counter() - start
-            probability = logits[0, 0].float().sigmoid().numpy()
+            probability = logits[0, 0].float().sigmoid().cpu().numpy()
             prediction = (probability >= threshold).astype(np.uint8)
             truth = item["mask"][0].numpy()
             with np.load(Path(paths["processed_npz_dir"]) / f"{case_id}.npz") as geometry:
@@ -542,6 +558,9 @@ def evaluate(args, cfg):
 
 
 def infer(args, cfg):
+    cfg = copy.deepcopy(cfg)
+    if getattr(args, "outputs_dir", None) is not None:
+        cfg["paths"]["outputs_dir"] = str(args.outputs_dir)
     model, saved_cfg, ip, _, device, checkpoint_hash = load_run(args, cfg, verify_dataset=False)
     item = LoadNPZd(ip, require_mask=False)({"npz_path": str(args.case)})
     settings = saved_cfg["training"]
@@ -555,7 +574,8 @@ def infer(args, cfg):
     with torch.inference_mode():
         logits = predict_logits(model, item["image"].unsqueeze(0), device,
                                 settings["patch_size"], settings["sw_batch_size"],
-                                eval_overlap, metadata=timing)
+                                eval_overlap, metadata=timing,
+                                stitch_on_device=(device.type == "cuda"))
     probability = logits[0, 0].float().sigmoid().cpu().numpy()
     destination = Path(args.output)
     destination.mkdir(parents=True, exist_ok=True)
@@ -600,15 +620,23 @@ def main():
                           help="Optional gradient accumulation steps to preserve effective batch size")
     training.add_argument("--sw-batch-size", type=int, default=None,
                           help="Optional override for sliding-window validation batch_size")
+    training.add_argument("--outputs-dir", type=Path, default=None,
+                          help="Optional override for outputs_dir")
+    training.add_argument("--spatial-transform-mode", choices=["patch_after_crop", "case_before_crop"],
+                          default=None, help="Optional override for spatial_transform_mode")
     selection = subparsers.add_parser("select-input", help="Choose IP by M1 validation Dice")
     selection.set_defaults(handler=select_input)
     evaluation = subparsers.add_parser("evaluate", help="Full-volume Dice/HD95 and NIfTI predictions")
     evaluation.add_argument("--gate-diagnostics", action="store_true")
     evaluation.add_argument("--timing-diagnostics", action="store_true")
+    evaluation.add_argument("--outputs-dir", type=Path, default=None,
+                            help="Optional override for outputs_dir")
     evaluation.add_argument("--split", choices=["val", "test"], default="test")
     inference = subparsers.add_parser("infer", help="Predict a processed case without a mask")
     inference.add_argument("--case", type=Path, required=True)
     inference.add_argument("--metadata-json", type=Path)
+    inference.add_argument("--outputs-dir", type=Path, default=None,
+                           help="Optional override for outputs_dir")
     inference.add_argument("--output", type=Path, required=True)
     for command, handler in ((training, train), (evaluation, evaluate), (inference, infer)):
         command.add_argument("--model", choices=["M1", "M2", "M3"], required=True)

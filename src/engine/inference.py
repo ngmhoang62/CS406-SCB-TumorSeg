@@ -33,18 +33,20 @@ def predict_logits(model, image, device, roi_size, sw_batch_size=1, overlap=0.5,
         def predictor(patches):
             return model(patches.float(), metadata=case_metadata.expand(len(patches), -1))
     sw_device = torch.device(device)
-    def run(output_device):
+
+    def run(input_tensor, output_device):
         return sliding_window_inference(
-            inputs=image.cpu(), roi_size=tuple(roi_size), sw_batch_size=sw_batch_size,
+            inputs=input_tensor, roi_size=tuple(roi_size), sw_batch_size=sw_batch_size,
             predictor=predictor, with_coord=positioned, overlap=overlap, mode="gaussian",
             sw_device=sw_device, device=output_device,
         )
+
     if stitch_on_device and sw_device.type == "cuda":
         try:
-            return run(sw_device)
+            return run(image.to(sw_device, dtype=torch.float32, non_blocking=True), sw_device)
         except torch.cuda.OutOfMemoryError:
             torch.cuda.empty_cache()
-    return run(torch.device("cpu"))
+    return run(image.cpu().float(), torch.device("cpu"))
 
 
 def write_prediction(array, geometry, path):
