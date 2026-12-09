@@ -8,7 +8,7 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
 
 - **Mốc bàn giao gốc (`baseline`):** `fc64a831c09a8ca79083918682c411135a481910` (`docs: simplify project README`, pipeline `full_volume_v1`).
 - **Mốc PR #4 của nhóm (`TV2`):** **`4dd8aff`** (`Merge pull request #4 from ngmhoang62/TV2`, đã tích hợp vào `main`).
-- **Trạng thái Git (`main` đồng bộ `origin/main` ngày 09-12-2026):** Đã hoàn tất chia nhóm commit và push toàn bộ bản vá L4, notebook Stage 3b, kiểm thử và tài liệu lên `origin/main`.
+- **Trạng thái Git (`main` đồng bộ `origin/main` ngày 09-12-2026):** Đã push đầy đủ chuỗi commit Stage 3b (`4dd8aff..fda21ed`) cùng đặc tả pipeline hoàn chỉnh (Scope Lock, Post-processing, Test Evaluation, Visualization).
 - **Dữ liệu cục bộ không đưa vào Git (`.gitignore`):** `data/metadata/conditioning_metadata_v1.csv`, `data/metadata/conditioning_metadata_v1.audit.json`.
 
 ### Chuỗi commit bổ sung sau `4dd8aff` (`Stage 3b — tối ưu L4 & tổng kết`)
@@ -17,7 +17,8 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
 2. **`216f9bc`** — `perf(engine): restore GPU sliding-window stitching, float32 casts, and case_first RAM budget`
 3. **`df9ecfd`** — `test(context): add float16 cache and RAM budget regression test for case_before_crop`
 4. **`27952f9`** — `chore(notebooks): add Stage 3b five-branch runs and recursive checkpoint sync to Colab notebook`
-5. *Commit tài liệu (`docs:`)* — `AGENTS.md`, `PROJECT_STATE.md`, `README.md`, `docs/stage1_3_experiment_results.md` (push ngay sau mục này).
+5. **`fda21ed`** — `docs: add Stage 1-3b experiment report, project state, AGENTS rules, and update README`
+6. *Commit đặc tả (`docs:`)* — hoàn thiện `docs/scb_tumorseg_image_preprocessing_plan.md` (Scope Lock, Post-processing, Test Evaluation, Visualization) & `PROJECT_STATE.md`.
 
 ### Bốn commit trong phạm vi nhánh làm việc hiện tại (`fc64a83..92cfb91`)
 
@@ -78,6 +79,10 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
 - **Kiểm thử local trước khi chạy Stage 3b:** `.\venv\Scripts\python.exe -m pytest -q -rs --basetemp=.pytest_tmp` đạt **`92 passed` (38.75s)**; `scripts/run_pipeline.py smoke-test --improvements` trên CUDA đạt **`[PASS]` 13/13 cấu hình** (`5` baseline + `8` biến thể cải tiến).
 - **Đồng bộ Google Drive:** Đã đồng bộ **27 file** mới/cập nhật lên `CS406-IPA/` để chạy trực tiếp Cell 7b trên Colab Pro L4.
 - **Quy ước vận hành (`AGENTS.md`):** Tạo [`AGENTS.md`](AGENTS.md) ở gốc repo quy định thói quen luôn đọc [`PROJECT_STATE.md`](PROJECT_STATE.md) đầu mỗi yêu cầu và cập nhật lại ngay sau khi hoàn tất thay đổi.
+- **Hoàn thiện đặc tả Pipeline (`docs/scb_tumorseg_image_preprocessing_plan.md`):** Mở rộng từ "mask tạm" thành đặc tả đầu-cuối hoàn chỉnh gồm:
+  - **Mục 4 (Post-processing 3D trên CPU, không dùng Ensemble):** Thiết kế 4 bậc đối chứng (`PP0 Raw`, `PP1 Threshold/Hysteresis`, `PP2 LCC + 3D Fill Holes` chọn khối chính theo $\sum p_i$, `PP3 Multifocal-Aware Anatomical CC + 3D Fill Holes` bảo toàn u đa ổ ~38,6% ca và cắt nhiễu xa trên MRI 2 vú), khóa tham số hoàn toàn trên `177` ca `validation`.
+  - **Mục 5 (Giao thức chấm `Test` 300 ca):** Chấm 1 lần sau khi khóa cấu hình, đối chiếu `Raw vs Post-processed`, kiểm định cohort-stratified bootstrap `95% CI` + Wilcoxon signed-rank, và phân tích theo các trục có độ phủ thực tế cao (`Cohort`, `Size`, `Multifocal`, `Bilateral MRI / Scanner`, `Tumor Subtype`, `Age`; loại bỏ `breast_density` làm trục chính do khuyết `96,4%` trên bộ dữ liệu công khai).
+  - **Mục 6 (Visualization):** Chuẩn hóa 6 nhóm hình báo cáo khoa học (lý giải vật lý `IP3`, sơ đồ pipeline, learning curves & delta bar Stage 1–3b, bản đồ sai số `TP/FP/FN` kèm failure case, minh họa 2D/3D Post-processing, và phân tích độ bền vững phân nhóm).
 
 ---
 
@@ -100,4 +105,5 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
   - Giá GPU L4: `2.33 compute units/giờ` (Stage 1–3) → **`2.73 compute units/giờ`** (Stage 3b — 5 nhánh cải tiến mới).
   - Số dư hiện tại (sau khi hoàn tất đủ 13/13 runs ngày `09-12-2026`): **`156.93 compute units`** (từ `347.68` ban đầu; tổng đã dùng `190.75 units`).
 - Kết quả định lượng chi tiết xem tại [`docs/stage1_3_experiment_results.md`](docs/stage1_3_experiment_results.md).
-- **Chưa thực hiện:** Chạy `evaluate --split val` / `evaluate --split test` (Cell 8) và triển khai module post-processing.
+- **Quyết định chốt phạm vi (09-12-2026):** **Dừng hoàn toàn giai đoạn huấn luyện tại 13/13 runs (`patch_size = 96³`)** — không chạy thêm `ResEncUNet3D + Deep Supervision`, không chạy lại ở `128³`, không thêm pha `Post2`, không dùng Ensemble (đưa các hướng mở rộng vào phần Thảo luận & Hướng phát triển của báo cáo).
+- **Bước tiếp theo:** Triển khai module `src/postprocessing/` (thuần CPU trên `*_prob.nii.gz`), chạy `evaluate --split val` để ablation chọn `PP_selected`, khóa `postprocessing_config.json`, chấm `evaluate --split test` (300 ca) đúng 1 lần cho 3 backbone (`M1_IP3`, `M2_IP3`, `M3_IP3`) song song `Raw vs + PP_selected`, và dựng bộ 6 hình Visualization.
