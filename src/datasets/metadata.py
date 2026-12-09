@@ -19,7 +19,7 @@ class DropTiming(RandomizableTransform):
 
 
 def timing_vectors(paths, stats=None):
-    sidecar = Path(paths["conditioning_metadata_csv"])
+    sidecar = Path(paths.get("conditioning_metadata_csv", "data/metadata/conditioning_metadata_v1.csv"))
     digest = hashlib.sha256(sidecar.read_bytes()).hexdigest()
     with sidecar.open(encoding="utf-8-sig", newline="") as f:
         raw = list(csv.DictReader(f))

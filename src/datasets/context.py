@@ -3,7 +3,7 @@
 import torch
 from torch.nn import functional as F
 from monai.data import MetaTensor, list_data_collate
-from monai.transforms import RandCropByPosNegLabeld, RandomizableTransform, SpatialPadd
+from monai.transforms import RandomizableTransform
 
 
 def resize_global(image, max_input_dim):
@@ -13,7 +13,7 @@ def resize_global(image, max_input_dim):
     image = torch.as_tensor(image)
     if isinstance(image, MetaTensor):
         image = image.as_tensor()
-    small = F.interpolate(image.unsqueeze(0), size=low, mode="trilinear", align_corners=False)[0]
+    small = F.interpolate(image.float().unsqueeze(0), size=low, mode="trilinear", align_corners=False)[0]
     return small, {"full_shape": full, "low_shape": low,
                    "pad_high": tuple(max(0, 4 - n) for n in low), "feature_stride": 4}
 
@@ -22,37 +22,60 @@ class CasePatches(RandomizableTransform):
     """The scan and mask have already received the same full-case transforms."""
 
     def __init__(self, keys, patch_size, probability, samples, max_input_dim):
-        super().__init__()
-        self.keys = keys
+        super().__init__(prob=1.0)
+        self.keys = list(keys)
+        self.patch_size = tuple(int(s) for s in patch_size)
+        self.pos_prob = float(probability)
+        self.num_samples = int(samples)
         self.max_input_dim = max_input_dim
-        self.pad = SpatialPadd(keys, spatial_size=patch_size)
-        self.crop = RandCropByPosNegLabeld(keys, "mask", spatial_size=patch_size,
-                                           pos=probability, neg=1-probability, num_samples=samples)
-
-    def set_random_state(self, seed=None, state=None):
-        super().set_random_state(seed, state)
-        self.crop.set_random_state(seed, state)
-        return self
 
     def __call__(self, item):
-        # A new identity affine defines augmented full-space; MONAI composes
-        # symmetric pad and crop translations into each returned patch affine.
-        arrays = {}
-        for key in self.keys:
-            tensor = item[key]
-            arrays[key] = MetaTensor(tensor.as_tensor() if isinstance(tensor, MetaTensor) else tensor,
-                                     affine=torch.eye(4, dtype=torch.float64))
-        patches = self.crop(self.pad(arrays))
-        for patch in patches:
-            affine = patch["image"].affine.float().clone()
+        tensors = {
+            key: (item[key].as_tensor() if isinstance(item[key], MetaTensor) else torch.as_tensor(item[key]))
+            for key in self.keys
+        }
+        orig_shape = tensors["image"].shape[1:]
+        pad_before = [max(0, p - d) // 2 for d, p in zip(orig_shape, self.patch_size)]
+        pad_after = [max(0, p - d) - b for d, p, b in zip(orig_shape, self.patch_size, pad_before)]
+        pad_tuple = (pad_before[2], pad_after[2], pad_before[1], pad_after[1], pad_before[0], pad_after[0])
+        if any(pad_tuple):
+            padded = {k: F.pad(v, pad_tuple) for k, v in tensors.items()}
+        else:
+            padded = tensors
+        padded_shape = padded["image"].shape[1:]
+        fg_coords = torch.nonzero(padded["mask"][0] > 0, as_tuple=False)
+        has_fg = fg_coords.numel() > 0
+        patches = []
+        base_meta = {key: value for key, value in item.items() if key not in self.keys}
+        for _ in range(self.num_samples):
+            if has_fg and self.R.random() < self.pos_prob:
+                idx = int(self.R.randint(0, fg_coords.shape[0]))
+                center = fg_coords[idx].tolist()
+                starts = [
+                    int(self.R.randint(max(0, c - p + 1), min(dim - p, c) + 1))
+                    for c, dim, p in zip(center, padded_shape, self.patch_size)
+                ]
+            else:
+                starts = [
+                    0 if dim == p else int(self.R.randint(0, dim - p + 1))
+                    for dim, p in zip(padded_shape, self.patch_size)
+                ]
+            z0, y0, x0 = starts
+            z1, y1, x1 = z0 + self.patch_size[0], y0 + self.patch_size[1], x0 + self.patch_size[2]
+            patch = dict(base_meta)
+            for key in self.keys:
+                patch[key] = padded[key][:, z0:z1, y0:y1, x0:x1].contiguous().to(torch.float32)
+            affine = torch.eye(4, dtype=torch.float32)
+            affine[:3, 3] = torch.tensor(
+                [z0 - pad_before[0], y0 - pad_before[1], x0 - pad_before[2]],
+                dtype=torch.float32,
+            )
             patch["patch_to_full"] = affine
             patch["patch_start_zyx"] = affine[:3, 3].long()
-            for key in self.keys:
-                patch[key] = patch[key].as_tensor().contiguous()
-            patch.update({key: value for key, value in item.items() if key not in self.keys})
+            patches.append(patch)
         result = {"patches": patches}
         if self.max_input_dim is not None:
-            result["global_image"], result["geometry"] = resize_global(item["image"], self.max_input_dim)
+            result["global_image"], result["geometry"] = resize_global(tensors["image"], self.max_input_dim)
         return result
 
 
