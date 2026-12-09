@@ -1,8 +1,8 @@
 # SCB-TumorSeg
 
-Đồ án phân đoạn khối u vú 3D từ ảnh DCE-MRI của bộ dữ liệu MAMA-MIA. Dự án hỗ trợ ba cấu hình đầu vào, ba backbone và các biến thể M1 với hai encoder hoặc đầu phụ dự đoán biên.
+Đồ án phân đoạn khối u vú 3D từ ảnh DCE-MRI của bộ dữ liệu MAMA-MIA. Dự án hỗ trợ ba cấu hình đầu vào (`IP1`, `IP2`, `IP3`), ba backbone (`M1`, `M2`, `M3`) và 7 nhánh biến thể trên `M1 + IP3` (`dual-add`, `dual-gated`, `boundary`, `cse`, `global-context`, `meta-concat`, `meta-film`).
 
-Chi tiết phương pháp nằm trong [đặc tả pipeline](docs/scb_tumorseg_image_preprocessing_plan.md).
+Chi tiết phương pháp nằm trong [đặc tả pipeline](docs/scb_tumorseg_image_preprocessing_plan.md). Kết quả thực nghiệm Giai đoạn 1–3b được tổng hợp tại [báo cáo kết quả](docs/stage1_3_experiment_results.md) và nhật ký trạng thái kỹ thuật tại [PROJECT_STATE.md](PROJECT_STATE.md).
 
 ## Cài đặt
 
@@ -163,6 +163,28 @@ python scripts/run_pipeline.py --config configs/default_config.yaml train --mode
 
 Resume yêu cầu cấu hình khớp checkpoint. Đặt outputs_dir mới khi chạy một bộ cấu hình khác.
 
+## Kết quả thực nghiệm (Giai đoạn 1–3b) & Kho Checkpoint
+
+Toàn bộ checkpoint (`best.pt`, `last.pt`), `history.csv` và `run_summary.json` của 13 runs trên Google Colab Pro (NVIDIA L4) được lưu tại **[Google Drive — outputs/baseline (13 runs)](https://drive.google.com/drive/folders/1jXth04B02v67v7OBkjJ6z0TtqGPSv59e)**.
+
+| Giai đoạn | Run | Best Val Dice | Best Epoch | Last Epoch | Ghi chú |
+| --- | --- | :---: | :---: | :---: | --- |
+| Stage 1 (Input) | `M1_IP1` | `0.5907` | 120 | 120/120 | `Z(Post1)` |
+| Stage 1 (Input) | `M1_IP2` | `0.6763` | 65 | 90/120 *(ES)* | `Z(Post1) − Z(Pre)` |
+| Stage 1 (Input) | `M1_IP3` | `0.7003` | 100 | 120/120 | `[Post1, Post1 − Pre]` *(được `select-input` chọn)* |
+| **Stage 2 (Backbone)** | **`M2_IP3`** | **`0.7152`** | **90** | **115/120 *(ES)*** | **Quán quân toàn dự án (`AttentionUNet3D`, 16.7M)** |
+| Stage 2 (Backbone) | `M3_IP3` | `0.6730` | 50 | 75/120 *(ES)* | `SwinUNETR3D` (62.2M) |
+| Stage 3 (M1 + IP3) | `M1_IP3_dual-add` | `0.6966` | 110 | 120/120 | 2 encoder cộng feature maps |
+| Stage 3 (M1 + IP3) | `M1_IP3_boundary` | `0.6899` | 120 | 120/120 | Đầu phụ học dải biên |
+| Stage 3 (M1 + IP3) | `M1_IP3_dual-gated` | `0.6730` | 95 | 120/120 | 2 encoder + cổng không gian |
+| Stage 3b (Control) | `D0_context_control/M1_IP3` | `0.7045` | 95 | 120/120 | Baseline `M1_IP3` với mode `case_before_crop` |
+| Stage 3b (M1 + IP3) | `M1_IP3_cse` | `0.6975` | 75 | 100/120 *(ES)* | Channel/Spatial Squeeze-Excite |
+| Stage 3b (M1 + IP3) | `M1_IP3_meta-concat` | `0.6909` | 70 | 95/120 *(ES)* | Ghép timing metadata ở bottleneck |
+| Stage 3b (M1 + IP3) | `M1_IP3_meta-film` | `0.6476` | 50 | 75/120 *(ES)* | Điều biến FiLM theo timing metadata |
+| Stage 3b (M1 + IP3) | `M1_IP3_global-context` | `0.6298` | 30 | 55/120 *(ES)* | Global context 3D (`case_before_crop`) |
+
+Toàn bộ 7/7 biến thể cải tiến trên `M1 + IP3` đều chưa vượt qua baseline `M1_IP3` (`0.7003`) hay `M2_IP3` (`0.7152`); xem phân tích chi tiết tại [docs/stage1_3_experiment_results.md](docs/stage1_3_experiment_results.md).
+
 ## Kiểm thử
 
 ~~~bash
@@ -185,13 +207,16 @@ smoke-test tạo NIfTI tổng hợp để kiểm tra tiền xử lý, train, val
 | src/engine/ | Huấn luyện, checkpoint và sliding-window inference |
 | src/evaluation/ | Chỉ số đánh giá |
 | tests/ | Kiểm thử baseline và các cải tiến |
-| docs/ | Tài liệu phương pháp |
+| notebooks/ | `FullVolume_Pipeline_Experiments.ipynb` (Colab Pro L4, Stage 1–3b) và `five_branches_colab.ipynb` |
+| docs/ | Đặc tả phương pháp và [báo cáo kết quả Stage 1–3b](docs/stage1_3_experiment_results.md) |
+| PROJECT_STATE.md | Nhật ký trạng thái mã nguồn, tối ưu phần cứng, Drive và compute units |
+| AGENTS.md | Quy ước vận hành cho AI Agent trong repo |
 | legacy/ | Mã nguồn và tài liệu của các vòng thực nghiệm trước |
 | MAMA-MIA/ | Mã nguồn tham khảo của bộ dữ liệu |
 
 ## Năm nhánh cải tiến
 
-Notebook `notebooks/five_branches_colab.ipynb` mount Drive, cài môi trường Python 3.12, chạy kiểm thử và gọi huấn luyện, đánh giá, suy luận. Sửa `PROJECT` và các đường dẫn dữ liệu cho phù hợp với Drive.
+Notebook `notebooks/five_branches_colab.ipynb` mount Drive, cài môi trường Python 3.12, chạy kiểm thử và gọi huấn luyện, đánh giá, suy luận. Ngoài ra, [notebooks/FullVolume_Pipeline_Experiments.ipynb](notebooks/FullVolume_Pipeline_Experiments.ipynb) (Cell 7b) chạy trọn 5 nhánh (`cse`, `meta-concat`, `meta-film`, `D0`, `global-context`) với bộ cờ tối ưu RAM/VRAM cho Colab Pro L4 (`--outputs-dir`, `--spatial-transform-mode`). Sửa `PROJECT` và các đường dẫn dữ liệu cho phù hợp với Drive.
 
 Các cấu hình A0–E2 nằm trong `configs/experiments/`. D0 (`context_control`) là đối chứng cho D1 (`global_context`). Mỗi seed và cấu hình cần thư mục `outputs_dir` riêng. Bộ dữ liệu phải theo hợp đồng `full_volume_v1` của pipeline main và có manifest hoàn chỉnh. Bộ NPZ 96³ legacy cần được xử lý theo pipeline full-volume trước khi sử dụng.
 

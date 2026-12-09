@@ -1,0 +1,103 @@
+# PROJECT_STATE.md — Nhật ký trạng thái & bàn giao kỹ thuật (`SCB-TumorSeg`)
+
+Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứng, trạng thái dữ liệu và thực nghiệm kể từ điểm bàn giao ban đầu tại commit **`fc64a831c09a8ca79083918682c411135a481910`** trên nhánh `main` (`https://github.com/ngmhoang62/CS406-SCB-TumorSeg.git`).
+
+---
+
+## 1. Mốc Git & Trạng thái đồng bộ hiện tại
+
+- **Mốc bàn giao gốc (`baseline`):** `fc64a831c09a8ca79083918682c411135a481910` (`docs: simplify project README`, pipeline `full_volume_v1`).
+- **Mốc PR #4 của nhóm (`TV2`):** **`4dd8aff`** (`Merge pull request #4 from ngmhoang62/TV2`, đã tích hợp vào `main`).
+- **Trạng thái Git (`main` đồng bộ `origin/main` ngày 09-12-2026):** Đã hoàn tất chia nhóm commit và push toàn bộ bản vá L4, notebook Stage 3b, kiểm thử và tài liệu lên `origin/main`.
+- **Dữ liệu cục bộ không đưa vào Git (`.gitignore`):** `data/metadata/conditioning_metadata_v1.csv`, `data/metadata/conditioning_metadata_v1.audit.json`.
+
+### Chuỗi commit bổ sung sau `4dd8aff` (`Stage 3b — tối ưu L4 & tổng kết`)
+
+1. **`7074df8`** — `fix(datasets): fix float16 context resize, optimize CasePatches crop, and preserve metadata defaults`
+2. **`216f9bc`** — `perf(engine): restore GPU sliding-window stitching, float32 casts, and case_first RAM budget`
+3. **`df9ecfd`** — `test(context): add float16 cache and RAM budget regression test for case_before_crop`
+4. **`27952f9`** — `chore(notebooks): add Stage 3b five-branch runs and recursive checkpoint sync to Colab notebook`
+5. *Commit tài liệu (`docs:`)* — `AGENTS.md`, `PROJECT_STATE.md`, `README.md`, `docs/stage1_3_experiment_results.md` (push ngay sau mục này).
+
+### Bốn commit trong phạm vi nhánh làm việc hiện tại (`fc64a83..92cfb91`)
+
+1. **`35be740`** — `perf(datasets): optimize float16 RAM caching, O(1) patch cropping, val workers, and boundary bbox`
+2. **`f717cdf`** — `feat(engine): add early stopping, grad accumulation, RAM-safe caching, GPU stitching, and GMT+7 logging`
+3. **`e6be96c`** — `test: add regression tests for caching, early stopping, grad accum, skip, and boundary equivalence`
+4. **`92cfb91`** — `chore(notebooks): add Colab full-volume CLI experiment notebook with Stage 1-3 outputs`
+
+---
+
+## 2. Chi tiết các thay đổi & tối ưu đã thực hiện sau `fc64a83`
+
+### 2.1. Dữ liệu & Tiền xử lý tại runtime (`src/datasets/mama_mia.py`, `src/datasets/boundary.py`)
+- **Nén cache RAM dạng `float16` / `uint8` (`cache_dtype="float16"`):** Giảm ~50% RAM hệ thống khi cache toàn bộ/một phần 1.003 ca train + 177 ca val vào RAM Colab (`53 GB`), chuyển lại sang `float32` ở bước cắt patch trước khi đưa vào model.
+- **Kiểm tra mask nhị phân nhanh:** Thay `np.isin(mask, [0, 1])` bằng phép toán vector `(mask == 0) | (mask == 1)`.
+- **Cắt patch $O(1)$ (`PrecomputeFgCoordsd` + `FastRandCropByPosNegLabeld`):** Tính trước tọa độ foreground (`int16`) một lần lúc cache sau `SpatialPadd`, tránh quét lại 20+ triệu voxel nền ở mỗi epoch; truyền `copy_cache=False` để không nhân bản tensor trong RAM.
+- **Tách riêng worker cho `val_loader` (`val_num_workers=0`, `pin_memory` chỉ bật cho `train`):** Ngăn việc phát sinh thêm 4 `persistent_workers` từ Epoch 5 khiến RAM chạm ngưỡng `50.0 / 53.0 GB` trên Colab L4.
+- **Tối ưu `boundary_from_mask` (`src/datasets/boundary.py`):** Chỉ chạy `maximum_filter`/`minimum_filter` trên bounding box chặt bao quanh mask (`+ radius`), kết quả **khớp từng bit** với bản chạy toàn thể tích nhưng nhanh hơn ~6 lần (`623.4 ms → 106.36 ms` trên `DUKE_001.npz`), có ích trực tiếp khi ~55% ca chưa cache RAM của biến thể `boundary` phải tính lại nhãn biên theo epoch.
+
+### 2.2. Huấn luyện, Suy luận & Điều phối CLI (`configs/`, `src/engine/`, `src/utils/`, `scripts/run_pipeline.py`)
+- **Đảm bảo tương thích ngược trong `configs/default_config.yaml`:** Chỉ bổ sung các khóa mặc định an toàn (`training.{cache_dtype: float32, val_interval: 1, save_last_every: 1, early_stopping_patience: 0, early_stopping_min_epochs: 0}`, `inference.sw_overlap: 0.5`).
+- **Tăng tốc GPU & giữ chính xác số học trong `src/engine/trainer.py`:**
+  - Bật `cudnn.benchmark`, TF32 (`matmul.allow_tf32`, `cudnn.allow_tf32`), truyền tensor `non_blocking=True`, cộng dồn `loss_sum`/`dice_sum` ngay trên GPU.
+  - Hỗ trợ `val_interval`, `save_last_every`, và Early Stopping (`early_stopping_patience`, `early_stopping_min_epochs`, khóa điều kiện `last_epoch < epochs` để không đánh dấu nhầm ở epoch cuối).
+  - Hỗ trợ `grad_accum_steps` (chia loss theo từng micro-batch window thực tế kể cả batch lẻ cuối epoch, vẫn log `train_loss` gốc chưa chia) — giúp `M3` (`batch=4, accum=2`) và `dual-gated` (`batch=4, accum=2`) giữ nguyên `effective batch = 8` trên L4 `22 GB VRAM`.
+- **Ghép sliding window trên GPU (`src/engine/inference.py`):** Thêm `stitch_on_device=False` vào `predict_logits` (khi `cuda`, thử ghép trực tiếp trên VRAM và tự động fallback về CPU nếu gặp `torch.cuda.OutOfMemoryError`).
+- **Tiện ích log GMT+7 (`src/utils/config.py`):** Thêm `GMT7` và `now_gmt7()` (`dd-mm-yyyy HH:MM:SS`) gắn vào log trainer, evaluate và CLI notebook.
+- **Tối ưu `scripts/run_pipeline.py`:**
+  - `_resolve_cache_rate`: tự động giới hạn tỷ lệ cache RAM theo `psutil.virtual_memory()` (trên L4 `53 GB`: `IP1/IP2 = 1.0`, `IP3 = 0.55–0.64`, `IP3 + boundary = 0.45`).
+  - `_is_completed_run`: cho phép `select-input` và `load_run`/`evaluate` chấp nhận các run đã dừng sớm hợp lệ.
+  - Kiểm tra `[SKIP]` qua `run_summary.json` **trước khi** gọi `build_loaders()` để tránh mất ~4 phút nạp cache vô ích khi skip run đã xong.
+  - Thêm cờ CLI `--batch-size`, `--grad-accum`, `--sw-batch-size` (chỉ chèn vào `cfg` khi được truyền, giữ nguyên `run_config` tương thích với các checkpoint trước đó) và dùng `AdamW(..., fused=True)` trên CUDA.
+
+### 2.3. Kiểm thử hồi quy (`tests/test_baseline.py`, `tests/test_improvements.py`)
+- Bộ test sau cùng trước khi tạo 2 file tài liệu này đạt **`51 passed` (27.48s)** bằng `pytest` và **`[PASS]` 8/8 cấu hình** bằng `scripts/run_pipeline.py smoke-test --improvements` (trên GPU local).
+- Các ca kiểm thử mới bổ sung:
+  - `test_float16_cache_fast_crop_and_val_interval_with_early_stopping`
+  - `test_gmt7_timestamp_and_ram_safe_cache_rate`
+  - `test_grad_accum_val_workers_and_instant_skip`
+  - `test_boundary_from_mask_matches_full_volume_reference`
+
+### 2.4. Notebook thực nghiệm Colab (`notebooks/FullVolume_Pipeline_Experiments.ipynb`)
+- Thiết kế gồm **12 cells**, giải nén thẳng `full_volume_v1.zip` (`83.26 GB`, `ZIP_STORED`) từ Google Drive sang SSD cục bộ Colab `/content/scb_data/` và đồng bộ `manifest.json['signature']`.
+- Tự nhận diện phần cứng (`A100 80GB`, `A100 40GB`, `L4 24GB`), tạo `outputs/baseline/colab_runtime_config.yaml`, tự áp `M3_EXTRA_ARGS` (`batch=4, grad_accum=2, sw_batch=4` trên L4) và `DUAL_GATED_EXTRA_ARGS` (`batch=4, grad_accum=2, sw_batch=8` trên L4).
+- Đã tách Cell 9 (`fv-sync-09`, đồng bộ `os.sync()` + in kích thước và thời gian sửa cuối GMT+7 của mọi `best.pt`) và Cell 10 (`fv-unassign-10`, ngắt GPU runtime) để kiểm tra Drive trước khi giải phóng máy.
+- Bản notebook lưu trong repo đã tải lại từ Drive sau khi hoàn tất Stage 3 (`12 cells`, `7 cells` có output), và sau đó được mở rộng lên **13 cells** cho Stage 3b (`4dd8aff` + tối ưu L4).
+
+### 2.5. Tích hợp PR #4 (`4dd8aff` — nhánh `TV2`) & Tối ưu L4 cho Stage 3b
+- **Sinh sidecar timing metadata cục bộ:** Chạy `scripts/prepare_conditioning_metadata.py` tạo `data/metadata/conditioning_metadata_v1.csv` và `.audit.json` (**1.480 ca**, **1.448 observed**, `sidecar_sha256: 4801a7aeb2003792b2ade7e5815a17dd83d153f15ef5fff0f401af6f8bec2e52`).
+- **6 bản vá lỗi & tối ưu cho Colab L4 (`22.03 GB VRAM` / `53.0 GB RAM`) sau khi pull `4dd8aff`:**
+  1. `src/datasets/context.py`: Ép `.float()` trước CPU `F.interpolate(..., mode="trilinear")` trong `resize_global` (sửa lỗi crash `Half` khi bật `cache_dtype="float16"`); thay MONAI `RandCropByPosNegLabeld` + `MetaTensor` trong `CasePatches` bằng pure-PyTorch `F.pad` + cắt patch $O(1)$ từ tọa độ foreground và trả về `float32` (`104.3 ms`/ca trên `DUKE_001.npz`, `mutated_cache=False`).
+  2. `src/datasets/metadata.py`: Đặt mặc định `conditioning_metadata_csv = "data/metadata/conditioning_metadata_v1.csv"` khi khóa này vắng mặt trong `paths`, giữ nguyên tương thích `canonical_run` với 8 checkpoint Stage 1–3.
+  3. `src/engine/inference.py`: Khôi phục `stitch_on_device=True` ép `float32` `non_blocking=True` trên CUDA kèm tự động fallback về CPU khi gặp `OutOfMemoryError`.
+  4. `src/engine/trainer.py`: Xóa các dòng `reset_peak_memory_stats`/`train_start` bị lặp; ép `global_images` và `metadata` sang `float32` `non_blocking=True` trong `forward_patches`.
+  5. `scripts/run_pipeline.py`: Bổ sung dự phòng RAM cho `case_first` trong `_resolve_cache_rate` (`total - 27, avail - 21` → `cache_rate ~ 0.42` trên L4 `53 GB` cho `D0`/`D1`), thêm cờ `--outputs-dir` và `--spatial-transform-mode`, khôi phục `stitch_on_device=(device.type == "cuda")` + `.cpu().numpy()`.
+  6. `requirements.txt` & `tests/test_global_context.py`: Khôi phục `monai>=1.4,<1.6` (khớp Colab `1.5.2`) và bổ sung test `test_case_before_crop_float16_cache_and_ram_budget`.
+- **Notebook `notebooks/FullVolume_Pipeline_Experiments.ipynb` (13 cells):** Bổ sung `GLOBAL_CONTEXT_EXTRA_ARGS = []` ở Cell 3, chèn **Cell 7b (`fv-stage3b-07b`)** chạy 5 nhánh mới (`cse`, `meta-concat`, `meta-film`, `D0_context_control`, `global-context`), và nâng cấp Cell 9 sang `rglob("best.pt")` để quét cả thư mục lồng nhau như `D0_context_control/M1_IP3/`.
+- **Kiểm thử local trước khi chạy Stage 3b:** `.\venv\Scripts\python.exe -m pytest -q -rs --basetemp=.pytest_tmp` đạt **`92 passed` (38.75s)**; `scripts/run_pipeline.py smoke-test --improvements` trên CUDA đạt **`[PASS]` 13/13 cấu hình** (`5` baseline + `8` biến thể cải tiến).
+- **Đồng bộ Google Drive:** Đã đồng bộ **27 file** mới/cập nhật lên `CS406-IPA/` để chạy trực tiếp Cell 7b trên Colab Pro L4.
+- **Quy ước vận hành (`AGENTS.md`):** Tạo [`AGENTS.md`](AGENTS.md) ở gốc repo quy định thói quen luôn đọc [`PROJECT_STATE.md`](PROJECT_STATE.md) đầu mỗi yêu cầu và cập nhật lại ngay sau khi hoàn tất thay đổi.
+
+---
+
+## 3. Trạng thái Hạ tầng Local & Google Drive
+
+### 3.1. Môi trường máy Local (Windows)
+- Hệ điều hành: Windows (PowerShell 5.1), Python `3.12.10` trong `venv/`, PyTorch **`2.14.1+cu126`** trên `NVIDIA GeForce RTX 4050 Laptop GPU` (`bf16: true`).
+- **Bản vá cục bộ trong `venv` (git-ignored, không sửa):** `venv/Lib/site-packages/_simpleitk_unicode_fix.py` & `.pth` dùng `os.path.relpath` khắc phục lỗi SimpleITK đọc đường dẫn chứa dấu tiếng Việt (`Năm 4...`). Lưu ý không chạy `pip install -r requirements.txt` bừa bãi để tránh ghi đè bản PyTorch CUDA trong `venv`.
+- **Dữ liệu cục bộ (git-ignored):**
+  - `data/processed/full_volume_v1/`: đầy đủ **1.480/1.480 `.npz` + `manifest.json`** (`83.26 GB`, `complete: True`, `errors: 0`).
+  - `full_volume_v1.zip`: file nén `ZIP_STORED` ở thư mục gốc (`83.26 GB`).
+  - Dữ liệu ảnh thô `.nii.gz` trong `data/raw/images/` và `segmentations/` đã được người dùng xóa ở local sau khi preprocess xong; vẫn giữ `clinical_and_imaging_info.xlsx`, `train_test_splits.csv` và `data/splits/splits_metadata.csv`.
+
+### 3.2. Google Drive (`CS406-IPA/`)
+- Thư mục Drive (`id: 1_R2FBnFZf3N0kXWirW1S9bpbid-Jt14M`) đã đồng bộ mã nguồn sau `4dd8aff` cùng 27 file cập nhật/sidecar, `full_volume_v1.zip` (`89.4 GB`), `mama_mia_raw.zip` (`94.3 GB`) và `notebooks/FullVolume_Pipeline_Experiments.ipynb` (`id: 10RcA2nwNDB5Bed10XFS4naFvnm3JRuw3`).
+- Thư mục [`outputs/baseline/` trên Drive](https://drive.google.com/drive/folders/1jXth04B02v67v7OBkjJ6z0TtqGPSv59e) (`id: 1jXth04B02v67v7OBkjJ6z0TtqGPSv59e`) hiện lưu đủ **13/13 checkpoint đã hoàn tất**:
+  - **Stage 1–3 (8 runs):** `M1_IP1`, `M1_IP2`, `M1_IP3`, `M2_IP3`, `M3_IP3`, `M1_IP3_dual-add`, `M1_IP3_dual-gated`, `M1_IP3_boundary` cùng `selected_input.json` (`IP3`).
+  - **Stage 3b (5/5 runs đã xong):** `M1_IP3_cse`, `M1_IP3_meta-concat`, `M1_IP3_meta-film`, `D0_context_control/M1_IP3`, `M1_IP3_global-context` (kết thúc lúc `02:33 GMT+7` ngày `09-12-2026`, `best_val_dice = 0.6298 @ ep30`, Early Stop Ep 55).
+- **Compute Units (Colab Pro — NVIDIA L4):**
+  - Giá GPU L4: `2.33 compute units/giờ` (Stage 1–3) → **`2.73 compute units/giờ`** (Stage 3b — 5 nhánh cải tiến mới).
+  - Số dư hiện tại (sau khi hoàn tất đủ 13/13 runs ngày `09-12-2026`): **`156.93 compute units`** (từ `347.68` ban đầu; tổng đã dùng `190.75 units`).
+- Kết quả định lượng chi tiết xem tại [`docs/stage1_3_experiment_results.md`](docs/stage1_3_experiment_results.md).
+- **Chưa thực hiện:** Chạy `evaluate --split val` / `evaluate --split test` (Cell 8) và triển khai module post-processing.
