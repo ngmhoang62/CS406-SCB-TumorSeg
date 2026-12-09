@@ -100,3 +100,40 @@ def test_once_per_case_gradient_and_thin_volume(monkeypatch):
         grads = [p.grad for p in module.parameters()]
         assert all(g is not None and g.isfinite().all() for g in grads)
         assert sum(g.abs().sum() for g in grads) > 0
+
+
+def test_case_before_crop_float16_cache_and_ram_budget(tmp_path, monkeypatch):
+    import pandas as pd
+    import psutil
+    from scripts.run_pipeline import _resolve_cache_rate
+    from src.datasets import MAMA_MIA_Dataset
+    from src.preprocessing import CONTRACT_VERSION, save_case
+
+    npz_dir = tmp_path / "npz"
+    npz_dir.mkdir()
+    shape = (20, 22, 24)
+    image = np.random.default_rng(11).normal(size=(2, *shape)).astype(np.float32)
+    mask = np.zeros((1, *shape), dtype=np.uint8)
+    mask[:, 5:12, 6:13, 7:14] = 1
+    save_case(npz_dir / "CASE_GC.npz", {
+        "contract_version": CONTRACT_VERSION, "image": image, "mask": mask,
+        "spacing": np.ones(3), "origin": np.zeros(3), "direction": np.eye(3).ravel(),
+    })
+    csv = tmp_path / "splits.csv"
+    pd.DataFrame([{"patient_id": "CASE_GC", "split": "train", "dataset": "DUKE"}]).to_csv(csv, index=False)
+
+    ds = MAMA_MIA_Dataset(
+        csv, npz_dir, split="train", ip_mode="IP3", patch_size=(16, 16, 16),
+        cache_rate=1.0, seed=42, patches_per_case=2, cache_dtype="float16",
+        spatial_transform_mode="case_before_crop", context_max_dim=12,
+    )
+    sample = ds[0]
+    assert len(sample["patches"]) == 2
+    assert sample["patches"][0]["image"].dtype == torch.float32
+    assert sample["patches"][0]["mask"].dtype == torch.float32
+    assert sample["global_image"].dtype == torch.float32
+    assert max(sample["global_image"].shape[1:]) <= 12
+
+    fake_mem = type("Mem", (), {"total": 53 * 1024 ** 3, "available": 49 * 1024 ** 3})()
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: fake_mem)
+    assert _resolve_cache_rate(1.0, "IP3", "float16", False, case_first=True) <= 0.45
