@@ -8,7 +8,7 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
 
 - **Mốc bàn giao gốc (`baseline`):** `fc64a831c09a8ca79083918682c411135a481910` (`docs: simplify project README`, pipeline `full_volume_v1`).
 - **Mốc PR #4 của nhóm (`TV2`):** **`4dd8aff`** (`Merge pull request #4 from ngmhoang62/TV2`, đã tích hợp vào `main`).
-- **Trạng thái Git (`main` đồng bộ `origin/main` ngày 09-12-2026):** Đã push đầy đủ chuỗi commit Stage 3b (`4dd8aff..fda21ed`) cùng đặc tả pipeline hoàn chỉnh (Scope Lock, Post-processing, Test Evaluation, Visualization).
+- **Trạng thái Git (`main` đồng bộ `origin/main` ngày 12-12-2026):** Đã push chuỗi commit Stage 3b (`4dd8aff..ad4949a`), cập nhật bản `notebooks/FullVolume_Pipeline_Experiments.ipynb` mới nhất từ Google Drive (kèm output Stage 3b) và bổ sung tài liệu phân công Giai đoạn 4 cho `TVA`/`TVB`.
 - **Dữ liệu cục bộ không đưa vào Git (`.gitignore`):** `data/metadata/conditioning_metadata_v1.csv`, `data/metadata/conditioning_metadata_v1.audit.json`.
 
 ### Chuỗi commit bổ sung sau `4dd8aff` (`Stage 3b — tối ưu L4 & tổng kết`)
@@ -18,7 +18,8 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
 3. **`df9ecfd`** — `test(context): add float16 cache and RAM budget regression test for case_before_crop`
 4. **`27952f9`** — `chore(notebooks): add Stage 3b five-branch runs and recursive checkpoint sync to Colab notebook`
 5. **`fda21ed`** — `docs: add Stage 1-3b experiment report, project state, AGENTS rules, and update README`
-6. *Commit đặc tả (`docs:`)* — hoàn thiện `docs/scb_tumorseg_image_preprocessing_plan.md` (Scope Lock, Post-processing, Test Evaluation, Visualization) & `PROJECT_STATE.md`.
+6. **`ad4949a`** — `docs(spec): finalize pipeline spec with scope lock, post-processing, test evaluation, and visualization`
+7. *Commit phân công & đồng bộ notebook (`12-12-2026`):* cập nhật `notebooks/FullVolume_Pipeline_Experiments.ipynb` từ Drive (đủ output Stage 3b), thêm `docs/phase4_delegation_tva_tvb.md` & cập nhật `PROJECT_STATE.md`.
 
 ### Bốn commit trong phạm vi nhánh làm việc hiện tại (`fc64a83..92cfb91`)
 
@@ -83,6 +84,9 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
   - **Mục 4 (Post-processing 3D trên CPU, không dùng Ensemble):** Thiết kế 4 bậc đối chứng (`PP0 Raw`, `PP1 Threshold/Hysteresis`, `PP2 LCC + 3D Fill Holes` chọn khối chính theo $\sum p_i$, `PP3 Multifocal-Aware Anatomical CC + 3D Fill Holes` bảo toàn u đa ổ ~38,6% ca và cắt nhiễu xa trên MRI 2 vú), khóa tham số hoàn toàn trên `177` ca `validation`.
   - **Mục 5 (Giao thức chấm `Test` 300 ca):** Chấm 1 lần sau khi khóa cấu hình, đối chiếu `Raw vs Post-processed`, kiểm định cohort-stratified bootstrap `95% CI` + Wilcoxon signed-rank, và phân tích theo các trục có độ phủ thực tế cao (`Cohort`, `Size`, `Multifocal`, `Bilateral MRI / Scanner`, `Tumor Subtype`, `Age`; loại bỏ `breast_density` làm trục chính do khuyết `96,4%` trên bộ dữ liệu công khai).
   - **Mục 6 (Visualization):** Chuẩn hóa 6 nhóm hình báo cáo khoa học (lý giải vật lý `IP3`, sơ đồ pipeline, learning curves & delta bar Stage 1–3b, bản đồ sai số `TP/FP/FN` kèm failure case, minh họa 2D/3D Post-processing, và phân tích độ bền vững phân nhóm).
+- **Phân công triển khai Giai đoạn 4 (`docs/phase4_delegation_tva_tvb.md` & đồng bộ Notebook ngày 12-12-2026):**
+  - Đã tải lại `notebooks/FullVolume_Pipeline_Experiments.ipynb` bản mới nhất từ Google Drive (`50.9 KB`, `13 cells`, `7 cells` có output gồm trọn Stage 3b) ghi đè bản local.
+  - Soạn hướng dẫn phân công chi tiết cho 2 thành viên **`TVA`** (tối ưu `evaluate` cho GPU 6–8 GB, `src/postprocessing/` thuần CPU `PP0..PP3`, `scripts/run_postprocessing.py`, `tests/test_postprocessing.py`, Phần A notebook `Phase4_PostProcessing_Test_Visualization.ipynb` chạy `val` → `PP_selected` → `test`) và **`TVB`** (`src/evaluation/statistics.py`, `scripts/run_statistical_analysis.py`, `src/visualization/` + `scripts/generate_figures.py` 6 nhóm hình 300 DPI, `tests/test_statistics_and_viz.py`, Phần B notebook), kèm đầy đủ link Google Drive tải/upload, hướng dẫn `venv` + CUDA theo card từng máy (ví dụ RTX 4050 6 GB) và quy trình fallback CPU nếu máy thành viên không có GPU.
 
 ---
 
