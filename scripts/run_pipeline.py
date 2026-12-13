@@ -448,6 +448,13 @@ def evaluate(args, cfg):
         raise ValueError("Test requires the input selected using validation")
     settings = saved_cfg["training"]
     eval_overlap = saved_cfg["inference"].get("sw_overlap", settings["sw_overlap"])
+    sw_batch_size = getattr(args, "sw_batch_size", None)
+    if sw_batch_size is None:
+        sw_batch_size = settings["sw_batch_size"]
+    if sw_batch_size < 1:
+        raise ValueError("sw-batch-size must be positive")
+    use_amp = bool(getattr(args, "use_amp", False) and device.type == "cuda" and torch.cuda.is_bf16_supported())
+    stitch_on_device = device.type == "cuda" and torch.cuda.get_device_properties(device).total_memory >= 10 * 1024**3
     threshold = saved_cfg["inference"]["threshold"]
     paths = cfg["paths"]
     dataset = MAMA_MIA_Dataset(paths["splits_metadata_csv"], paths["processed_npz_dir"], args.split, ip)
@@ -503,11 +510,11 @@ def evaluate(args, cfg):
             case_id = str(item["patient_id"])
             timing = torch.tensor([inputs[case_id]], dtype=torch.float32) if inputs is not None else None
             start = time.perf_counter()
-            with torch.inference_mode():
+            with torch.inference_mode(), torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
                 logits = predict_logits(model, item["image"].unsqueeze(0), device,
-                                        settings["patch_size"], settings["sw_batch_size"],
+                                        settings["patch_size"], sw_batch_size,
                                         eval_overlap, metadata=timing,
-                                        stitch_on_device=(device.type == "cuda"))
+                                        stitch_on_device=stitch_on_device)
             elapsed = time.perf_counter() - start
             probability = logits[0, 0].float().sigmoid().cpu().numpy()
             prediction = (probability >= threshold).astype(np.uint8)
@@ -629,6 +636,8 @@ def main():
     evaluation = subparsers.add_parser("evaluate", help="Full-volume Dice/HD95 and NIfTI predictions")
     evaluation.add_argument("--gate-diagnostics", action="store_true")
     evaluation.add_argument("--timing-diagnostics", action="store_true")
+    evaluation.add_argument("--sw-batch-size", type=int, default=None)
+    evaluation.add_argument("--use-amp", action="store_true")
     evaluation.add_argument("--outputs-dir", type=Path, default=None,
                             help="Optional override for outputs_dir")
     evaluation.add_argument("--split", choices=["val", "test"], default="test")

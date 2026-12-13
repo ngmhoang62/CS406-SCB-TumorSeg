@@ -111,3 +111,15 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
 - Kết quả định lượng chi tiết xem tại [`docs/stage1_3_experiment_results.md`](docs/stage1_3_experiment_results.md).
 - **Quyết định chốt phạm vi (09-12-2026):** **Dừng hoàn toàn giai đoạn huấn luyện tại 13/13 runs (`patch_size = 96³`)** — không chạy thêm `ResEncUNet3D + Deep Supervision`, không chạy lại ở `128³`, không thêm pha `Post2`, không dùng Ensemble (đưa các hướng mở rộng vào phần Thảo luận & Hướng phát triển của báo cáo).
 - **Bước tiếp theo:** Triển khai module `src/postprocessing/` (thuần CPU trên `*_prob.nii.gz`), chạy `evaluate --split val` để ablation chọn `PP_selected`, khóa `postprocessing_config.json`, chấm `evaluate --split test` (300 ca) đúng 1 lần cho 3 backbone (`M1_IP3`, `M2_IP3`, `M3_IP3`) song song `Raw vs + PP_selected`, và dựng bộ 6 hình Visualization.
+
+## Cập nhật TVA Phase 4 — 13-12-2026
+
+- Mã nguồn TVA Phase 4 được bàn giao trên nhánh `TVA_phase_4`, tách từ `main` tại commit `d3ff9f0`.
+- Đã bổ sung PP0–PP3 tại src/postprocessing, CLI scripts/run_postprocessing.py, tests/test_postprocessing.py, phần A notebook Phase4_PostProcessing_Test_Visualization.ipynb và tùy chọn evaluate sw-batch-size, use-amp, chọn ghép GPU theo ngưỡng VRAM 10 GiB.
+- tune-val đọc ba khóa validation, quét M2 và kiểm tra chéo M1, xuất outputs/postprocessing/val_ablation.csv và cấu hình khóa. Nếu không có cấu hình vượt PP0 theo các tiêu chí Dice, HD95 hữu hạn, số HD95 vô cực, FP, dự đoán rỗng và recall đa ổ trên cả M1/M2 thì chọn PP0. Mặc định dùng lưới hữu hạn, tùy chọn --grid nhận danh sách JSON trước khi khóa.
+- apply kiểm tra hash split, clinical, ablation, khóa validation và tính nhất quán checkpoint/protocol trước khi ghi mask, metrics và evaluation lock. compare_experiments.py cho phép ghép val với val_postprocessed và test với test_postprocessed.
+- PP3 dùng trung điểm trục x của trường nhìn RAS làm xấp xỉ mặt phẳng giữa theo metadata bilateral_mri. Giả định hình học này chưa được xác minh bằng ảnh thực tế và có thể lệch khi trường nhìn bất đối xứng.
+- Test CPU ở môi trường tạm Python 3.13, PyTorch 2.13, MONAI 1.5.1, NumPy 2.5.3 đạt 96 passed với 105 cảnh báo thư viện. Smoke test improvements trên CPU thành công bằng dữ liệu tổng hợp. Môi trường tạm khác môi trường Python 3.12 và NumPy dưới 2 theo requirements, GPU chưa được kiểm tra trong lượt này.
+- Workspace hiện không có data/processed/full_volume_v1/manifest.json hoặc outputs/baseline/M2_IP3/best.pt. Chưa chạy validation thực, chưa tạo ablation/cấu hình thực và chưa chạy test. Chờ dữ liệu và checkpoint để chạy validation, sau đó chờ trưởng nhóm chốt mô hình cuối cùng trước khi đánh giá test.
+
+Ngày 13-12-2026 đã gỡ tích hợp Modal khỏi mã nguồn theo yêu cầu. Notebook Colab Phase 4 tiếp tục là điểm chạy validation của TVA.
