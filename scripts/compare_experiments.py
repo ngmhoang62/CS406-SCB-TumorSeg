@@ -13,7 +13,7 @@ def read_json(path):
 
 
 def comparison(control, candidate):
-    if control.name != candidate.name:
+    if control.name.removesuffix("_postprocessed") != candidate.name.removesuffix("_postprocessed"):
         raise ValueError("Pair the same evaluation split")
     a, b = [read_json(p / "evaluation_config.json") for p in (control, candidate)]
     for key in ("threshold", "patch_size", "overlap", "data_signature", "ip"):
