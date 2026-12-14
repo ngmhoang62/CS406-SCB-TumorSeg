@@ -1,0 +1,25 @@
+{
+  "checkpoint_sha256": "0630f9847dba63363ac6a014ce40db34324a73b9a2440ca82f185f0da5f45010",
+  "ip": "IP3",
+  "threshold": 0.5,
+  "patch_size": [
+    96,
+    96,
+    96
+  ],
+  "overlap": 0.5,
+  "sw_batch_size": 16,
+  "data_signature": "667f7c4b112ad2c0e85267e869ea8ad3ae0cd41669fa8f137faa1dea6b757389",
+  "spec_sha256": "06d8b063f5644916758288eb07f4998980228a8754ad85bcc97785d34252ccb2",
+  "small_threshold_mm3": 5385.5,
+  "postprocessing_sha256": "de05712c033b3ebd6559d4f0ea11530abe132aa986de2fec156c48b4d2da5c25",
+  "postprocessing": {
+    "level": "PP3",
+    "threshold": 0.5,
+    "v_min": 150,
+    "v_sec": 150,
+    "alpha": 0.05,
+    "peak": 0.7,
+    "r_max": 40
+  }
+}

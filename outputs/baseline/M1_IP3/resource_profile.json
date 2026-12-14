@@ -1,0 +1,14 @@
+{
+  "val": {
+    "median_seconds": 1.349836499997764,
+    "p95_seconds": 7.921480139999765,
+    "peak_process_ram_bytes": 2544209920,
+    "peak_infer_vram_bytes": 1884007424
+  },
+  "test": {
+    "median_seconds": 2.63317349999852,
+    "p95_seconds": 10.027776615010225,
+    "peak_process_ram_bytes": 2720043008,
+    "peak_infer_vram_bytes": 1884007424
+  }
+}

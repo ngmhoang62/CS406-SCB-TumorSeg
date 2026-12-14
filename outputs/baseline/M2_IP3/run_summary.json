@@ -1,0 +1,84 @@
+{
+  "best_val_dice": 0.7151672369405879,
+  "best_epoch": 90,
+  "last_epoch": 115,
+  "completed": true,
+  "stopped_early": true,
+  "run_config": {
+    "model": "M2",
+    "ip": "IP3",
+    "contract": "full_volume_v1",
+    "data_signature": "bf527c58de9a909a602683caef4df9ca961442f07c09d33d8a1745287f0eb4a5",
+    "config": {
+      "project": {
+        "seed": 42,
+        "num_workers": 4
+      },
+      "paths": {
+        "raw_images_dir": "/content/drive/MyDrive/CS406-IPA/data/raw/images",
+        "raw_expert_seg_dir": "/content/drive/MyDrive/CS406-IPA/data/raw/segmentations/expert",
+        "clinical_excel": "/content/drive/MyDrive/CS406-IPA/data/raw/clinical_and_imaging_info.xlsx",
+        "official_splits_csv": "/content/drive/MyDrive/CS406-IPA/data/raw/train_test_splits.csv",
+        "splits_metadata_csv": "/content/drive/MyDrive/CS406-IPA/data/splits/splits_metadata.csv",
+        "processed_npz_dir": "/content/scb_data/data/processed/full_volume_v1",
+        "outputs_dir": "/content/drive/MyDrive/CS406-IPA/outputs/baseline"
+      },
+      "preprocessing": {
+        "spacing": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "zscore_eps": 1e-08,
+        "output_dtype": "float32",
+        "val_ratio": 0.15
+      },
+      "model": {
+        "nnunet_features": [
+          32,
+          64,
+          128,
+          256,
+          320,
+          320
+        ],
+        "attention_channels": [
+          32,
+          64,
+          128,
+          256,
+          320
+        ],
+        "swin_feature_size": 48,
+        "swin_use_checkpoint": true
+      },
+      "training": {
+        "patch_size": [
+          96,
+          96,
+          96
+        ],
+        "batch_size": 8,
+        "patches_per_case": 1,
+        "positive_patch_probability": 0.5,
+        "cache_rate": 1.0,
+        "cache_dtype": "float16",
+        "epochs": 120,
+        "warmup_epochs": 5,
+        "lr": 0.0003,
+        "weight_decay": 1e-05,
+        "use_amp": true,
+        "sw_batch_size": 16,
+        "sw_overlap": 0.25,
+        "val_interval": 5,
+        "save_last_every": 5,
+        "early_stopping_patience": 25,
+        "early_stopping_min_epochs": 40
+      },
+      "inference": {
+        "threshold": 0.5,
+        "sw_overlap": 0.5
+      }
+    }
+  }
+}

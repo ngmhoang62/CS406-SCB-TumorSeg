@@ -1,0 +1,23 @@
+{
+  "ip": "IP3",
+  "val_dice": 0.7003465995579263,
+  "checkpoint_sha256": "0630f9847dba63363ac6a014ce40db34324a73b9a2440ca82f185f0da5f45010",
+  "data_signature": "bf527c58de9a909a602683caef4df9ca961442f07c09d33d8a1745287f0eb4a5",
+  "candidates": [
+    {
+      "ip": "IP1",
+      "val_dice": 0.5906640100924266,
+      "checkpoint_sha256": "25524fc9fca19ebb9d31184a8c104e3599589cc5bd95c22668612a10c561480f"
+    },
+    {
+      "ip": "IP2",
+      "val_dice": 0.6763198839153274,
+      "checkpoint_sha256": "922d540870a3fa3584a5f6d1493006a937ea3cc3b121e418ac1da560f46f9f44"
+    },
+    {
+      "ip": "IP3",
+      "val_dice": 0.7003465995579263,
+      "checkpoint_sha256": "0630f9847dba63363ac6a014ce40db34324a73b9a2440ca82f185f0da5f45010"
+    }
+  ]
+}

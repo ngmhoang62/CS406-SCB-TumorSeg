@@ -1,0 +1,15 @@
+{
+  "checkpoint_sha256": "d5b95ce47fb63db5a8182f1b89aa01790b0be358a1fe3d34779c8acfc18105ff",
+  "ip": "IP3",
+  "threshold": 0.5,
+  "patch_size": [
+    96,
+    96,
+    96
+  ],
+  "overlap": 0.5,
+  "sw_batch_size": 16,
+  "data_signature": "667f7c4b112ad2c0e85267e869ea8ad3ae0cd41669fa8f137faa1dea6b757389",
+  "spec_sha256": "06d8b063f5644916758288eb07f4998980228a8754ad85bcc97785d34252ccb2",
+  "small_threshold_mm3": 5385.5
+}
