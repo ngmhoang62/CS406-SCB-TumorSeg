@@ -8,7 +8,11 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
 
 - **Mốc bàn giao gốc (`baseline`):** `fc64a831c09a8ca79083918682c411135a481910` (`docs: simplify project README`, pipeline `full_volume_v1`).
 - **Mốc PR #4 của nhóm (`TV2`):** **`4dd8aff`** (`Merge pull request #4 from ngmhoang62/TV2`, đã tích hợp vào `main`).
-- **Trạng thái Git (`main` đồng bộ `origin/main` ngày 12-12-2026):** Đã push chuỗi commit Stage 3b (`4dd8aff..ad4949a`), cập nhật bản `notebooks/FullVolume_Pipeline_Experiments.ipynb` mới nhất từ Google Drive (kèm output Stage 3b) và bổ sung tài liệu phân công Giai đoạn 4 cho `TVA`/`TVB`.
+- **Trạng thái Git (`main`):** Đã merge `TVA_phase_4` (`2586272`), hoàn tất kiểm toán/vá lỗi, chạy xong toàn bộ Phase 4A (`val` + `PP3` + `test`) và đẩy đồng bộ lên `origin/main` cùng Google Drive. Chuỗi commit Phase 4A sau `2586272`:
+  1. **`27490c0`** — `fix(eval): support cross-OS manifest signature and fast cKDTree HD95/PP3 postprocessing`
+  2. **`dce7749`** — `chore(notebooks): fix Phase 4 TVA notebook UTF-8, 6GB VRAM batching, live streaming, and save val/test outputs`
+  3. **`5607741`** — `results(phase4a): track lightweight val/test metrics and locked PP3 postprocessing config`
+  4. *Commit kế tiếp:* `docs: add Phase 4A TVA execution report with Drive links and update PROJECT_STATE` (`docs/phase4a_tva_execution_report.md`, `PROJECT_STATE.md`).
 - **Dữ liệu cục bộ không đưa vào Git (`.gitignore`):** `data/metadata/conditioning_metadata_v1.csv`, `data/metadata/conditioning_metadata_v1.audit.json`.
 
 ### Chuỗi commit bổ sung sau `4dd8aff` (`Stage 3b — tối ưu L4 & tổng kết`)
@@ -101,7 +105,8 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
   - Dữ liệu ảnh thô `.nii.gz` trong `data/raw/images/` và `segmentations/` đã được người dùng xóa ở local sau khi preprocess xong; vẫn giữ `clinical_and_imaging_info.xlsx`, `train_test_splits.csv` và `data/splits/splits_metadata.csv`.
 
 ### 3.2. Google Drive (`CS406-IPA/`)
-- Thư mục Drive (`id: 1_R2FBnFZf3N0kXWirW1S9bpbid-Jt14M`) đã đồng bộ mã nguồn sau `4dd8aff` cùng 27 file cập nhật/sidecar, `full_volume_v1.zip` (`89.4 GB`), `mama_mia_raw.zip` (`94.3 GB`) và `notebooks/FullVolume_Pipeline_Experiments.ipynb` (`id: 10RcA2nwNDB5Bed10XFS4naFvnm3JRuw3`).
+- Thư mục Drive (`id: 1_R2FBnFZf3N0kXWirW1S9bpbid-Jt14M`) đã đồng bộ mã nguồn sau `4dd8aff` cùng 27 file cập nhật/sidecar, `full_volume_v1.zip` (`89.4 GB`), `mama_mia_raw.zip` (`94.3 GB`), `notebooks/FullVolume_Pipeline_Experiments.ipynb` (`id: 10RcA2nwNDB5Bed10XFS4naFvnm3JRuw3`) và [`notebooks/Phase4_PostProcessing_Test_Visualization.ipynb`](https://drive.google.com/file/d/1HWJa_6lkduLwswldYFYBf9b2bTH8ApX6/view) (`id: 1HWJa_6lkduLwswldYFYBf9b2bTH8ApX6`).
+- Thư mục [`outputs/phase4a_tva_artifacts/` trên Drive](https://drive.google.com/drive/folders/1ppvfyfpJqhRN-mqKnlyBhkeQ7N_LGDIg) (`id: 1ppvfyfpJqhRN-mqKnlyBhkeQ7N_LGDIg`) lưu đầy đủ trọn bộ kết quả Phase 4A TVA: `phase4a_masks_all.zip` (`2.862` files `*_mask.nii.gz`, `42,80 MB`), cả `6` gói `M{1,2,3}_IP3_{val,test}_probs.zip` (`1.431` files `*_prob.nii.gz`, tổng `47,08 GiB`), `val_ablation.csv` và `postprocessing_config.json`.
 - Thư mục [`outputs/baseline/` trên Drive](https://drive.google.com/drive/folders/1jXth04B02v67v7OBkjJ6z0TtqGPSv59e) (`id: 1jXth04B02v67v7OBkjJ6z0TtqGPSv59e`) hiện lưu đủ **13/13 checkpoint đã hoàn tất**:
   - **Stage 1–3 (8 runs):** `M1_IP1`, `M1_IP2`, `M1_IP3`, `M2_IP3`, `M3_IP3`, `M1_IP3_dual-add`, `M1_IP3_dual-gated`, `M1_IP3_boundary` cùng `selected_input.json` (`IP3`).
   - **Stage 3b (5/5 runs đã xong):** `M1_IP3_cse`, `M1_IP3_meta-concat`, `M1_IP3_meta-film`, `D0_context_control/M1_IP3`, `M1_IP3_global-context` (kết thúc lúc `02:33 GMT+7` ngày `09-12-2026`, `best_val_dice = 0.6298 @ ep30`, Early Stop Ep 55).
@@ -123,3 +128,32 @@ Tài liệu ghi vết toàn bộ thay đổi mã nguồn, tối ưu phần cứn
 - Workspace hiện không có data/processed/full_volume_v1/manifest.json hoặc outputs/baseline/M2_IP3/best.pt. Chưa chạy validation thực, chưa tạo ablation/cấu hình thực và chưa chạy test. Chờ dữ liệu và checkpoint để chạy validation, sau đó chờ trưởng nhóm chốt mô hình cuối cùng trước khi đánh giá test.
 
 Ngày 13-12-2026 đã gỡ tích hợp Modal khỏi mã nguồn theo yêu cầu. Notebook Colab Phase 4 tiếp tục là điểm chạy validation của TVA.
+
+### Bản vá hậu-audit TVA Phase 4 & Chuẩn bị chạy GPU Local (13-12-2026)
+- **Môi trường & dữ liệu local đã sẵn sàng 100%:** Đã cài bổ sung `seaborn 0.13.2` vào `venv/` (cùng PyTorch `2.14.1+cu126`, RTX 4050 6 GB `bf16: True`); người dùng đã tải đủ `selected_input.json` và 3 bộ checkpoint `M1_IP3/best.pt`, `M2_IP3/best.pt`, `M3_IP3/best.pt` (+ `run_summary.json`) về `outputs/baseline/`, kết hợp 1.480 `.npz` có sẵn trong `data/processed/full_volume_v1/`.
+- **4 bản vá & tối ưu đã áp dụng cho code TVA:**
+  1. `scripts/run_postprocessing.py` (`is_ras_direction`): cho phép độ nghiêng gantry nhẹ trong hệ RAS (như `DUKE_001`: `-0.999, -1.0, 0.999` lệch `-0.037`) bằng ngưỡng chiếu trục chính `> 0.9` thay vì `np.allclose` tuyệt đối.
+  2. `scripts/run_postprocessing.py` (`tune`, `--recall-tolerance`, mặc định `0.02`): thêm dung sai cho `multifocal_lesion_recall` khi lọc `eligible`, tránh tự quay nhầm về `PP0` nếu xóa hạt nhiễu rìa làm recall lệch vài phần nghìn; lưu `recall_tolerance` vào `postprocessing_config.json`.
+  3. `src/evaluation/metrics.py`, `src/postprocessing/pipeline.py`, `scripts/run_postprocessing.py`: thay thế `distance_transform_edt` toàn thể tích trong `segmentation_metrics` và `PP3` bằng `scipy.spatial.cKDTree` trên bề mặt 6-lân cận + cache `prepare_truth_cache` dùng chung cho 18 cấu hình `tune-val` (đo thực tế trên `DUKE_001`: `2.83s` cho `prepare_truth_cache + PP0 + PP2 + PP3 + score`).
+  4. `notebooks/Phase4_PostProcessing_Test_Visualization.ipynb`: khôi phục tiếng Việt UTF-8 sạch, tự nhận diện đường dẫn dự án local hoặc Colab Drive, hạ ngưỡng VRAM `>= 11.5 / 5.5 GiB` (để RTX 4050 `5.997 GiB` nhận đúng `SW_BATCH_M12=4`, `SW_BATCH_M3=2`), nâng cấp `run()` stream log real-time (`PYTHONUNBUFFERED=1`), kiểm tra đủ `selected_input.json` + `run_summary.json`, và thêm skip thông minh (`is_eval_done`) + bảng tóm tắt `Raw vs +PP_selected` trên `val`.
+  5. `scripts/run_pipeline.py` (`manifest_matches_signature`): khắc phục lỗi cross-OS `ValueError: Checkpoint belongs to a different processed dataset` bằng cách đối chiếu lại SHA-256 `manifest.json` khi chỉ khác đường dẫn thô (`/content/drive/...` vs `D:\...`) mà toàn bộ `case_sha256`, `metadata_sha256` và cấu hình tiền xử lý trùng khớp tuyệt đối (`reconstructed SHA256 == bf527c58...`). Đã kiểm chứng `load_run` và `resolve_ip("selected")` thành công trên cả `M1_IP3`, `M2_IP3`, `M3_IP3` (`device=cuda`).
+- **Kiểm thử sau sửa lỗi:** `.\venv\Scripts\python.exe -m pytest -q -rs --basetemp=.pytest_tmp` đạt **`99 passed in 43.87s`** (gồm `test_oblique_ras_direction_and_ckdtree_hd95_equivalence`, `test_tune_recall_tolerance_allows_minor_recall_dip` + kiểm tra lọc hạt bụi GT `< 50 mm³`, và `test_cross_os_manifest_signature_verification`).
+- **Kết quả chạy thật `evaluate --split val` (GPU RTX 4050, `sw_overlap = 0.5`) & `tune-val` (CPU, `outputs/postprocessing/val_ablation.csv`):**
+  - `M1_IP3` Raw (`PP0`): `Dice = 0.7107` (median `0.8244`), `HD95 = 65.96 mm`, `inf = 1`, `FP = 6.54/ca`.
+  - `M2_IP3` Raw (`PP0`): `Dice = 0.7230` (median `0.8226`), `HD95 = 64.15 mm`, `inf = 1`, `FP = 7.35/ca`.
+  - `M3_IP3` Raw (`PP0`): `Dice = 0.6818` (median `0.7989`), `HD95 = 75.65 mm`, `inf = 2`, `FP = 7.33/ca`.
+  - **`PP_selected` đã khóa tại `outputs/postprocessing/postprocessing_config.json` (`config_id = 8`, `selection_rule = vs_pp2_multifocal`):** **`PP3` (`threshold=0.5, v_min=150, v_sec=150, alpha=0.05, peak=0.7, r_max=40`)** — thắng đồng thời trên cả `M1`, `M2`, và tổng quát hóa xuất sắc sang `M3` (không tham gia `tune-val`):
+    - `M1_IP3 + PP3`: `Dice = 0.7130 (+0.23%)` (median **`0.8686`**, `+4.42%`), `HD95 = 27.43 mm (-58.4%)` (median **`4.90 mm`**, `-82.6%`), `inf = 1`, `FP = 0.25/ca` (`-96.2%`).
+    - **`M2_IP3 + PP3` (Quán quân):** `Dice = 0.7340 (+1.10%)` (median **`0.8686`**, `+4.60%`), `HD95 = 23.66 mm (-63.1%)` (median **`4.24 mm`**, `-89.8%`), `inf = 1`, `FP = 0.28/ca` (`-96.2%`).
+    - `M3_IP3 + PP3`: `Dice = 0.6906 (+0.88%)` (median **`0.8598`**, `+6.09%`), `HD95 = 27.77 mm (-63.3%)` (median **`4.58 mm`**, `-91.8%`), `inf = 2`, `FP = 0.32/ca` (`-95.6%`).
+- **Kết quả chạy thật `evaluate --split test` Raw (300 ca, GPU RTX 4050, `sw_overlap = 0.5`, ngày 14-12-2026):**
+  - `M1_IP3` Raw (`37.8p`): `Dice = 0.6990` (median `0.7614`), `HD95 = 91.67 mm` (median `72.18 mm`), `inf = 0`, `FP = 10.99/ca` (`DUKE: 0.5866`, `ISPY1: 0.7256`, `ISPY2: 0.7565`, `NACT: 0.7726`).
+  - `M2_IP3` Raw (`34.0p`): `Dice = 0.6962` (median **`0.7847`**), `HD95 = 79.25 mm` (median **`52.21 mm`**), `inf = 0`, `FP = 9.90/ca` (`DUKE: 0.6122`, `ISPY1: 0.7320`, `ISPY2: 0.7376`, `NACT: 0.6887`).
+  - `M3_IP3` Raw (`84.4p`): `Dice = 0.6547` (median `0.7448`), `HD95 = 94.28 mm` (median `79.10 mm`), `inf = 0`, `FP = 10.47/ca` (`DUKE: 0.5098`, `ISPY1: 0.7277`, `ISPY2: 0.7103`, `NACT: 0.7436`).
+- **Kết quả chạy thật `apply --split test` với `PP3 (id=8)` (300 ca, CPU, tổng `22.5p`, ngày 14-12-2026 — HOÀN TẤT 100% PHẦN TVA):**
+  - **`M1_IP3 + PP3`** (`7.6p`): `Dice = 0.7206 (+2.16%)` (median **`0.8435`**, `+8.21%`), `HD95 = 23.23 mm (-74.7%)` (median **`5.43 mm`**, `-92.5%`, `p95 = 147.86`), `inf = 0`, `FP = 0.20/ca (-98.2%)` (`DUKE: 0.6085 / 44.46 mm`, `ISPY1: 0.7387 / 14.03 mm`, `ISPY2: 0.7843 / 14.38 mm`, `NACT: 0.7732 / 9.80 mm`).
+  - **`M2_IP3 + PP3`** (`8.3p`): `Dice = 0.7160 (+1.98%)` (median **`0.8417`**, `+5.70%`), **`HD95 = 22.21 mm (-72.0%)`** (median **`5.79 mm`**, `-88.9%`, **`p95 = 118.65`**), `inf = 0`, `FP = 0.21/ca (-97.9%)` (**`DUKE: 0.6264 / 37.27 mm`**, `ISPY1: 0.7402 / 14.80 mm`, `ISPY2: 0.7712 / 15.70 mm`, `NACT: 0.6658 / 19.47 mm`).
+  - **`M3_IP3 + PP3`** (`6.6p`): `Dice = 0.6685 (+1.38%)` (median **`0.8132`**, `+6.84%`), `HD95 = 30.83 mm (-67.3%)` (median **`7.41 mm`**, `-90.6%`, `p95 = 157.72`), `inf = 0`, `FP = 0.25/ca (-97.6%)` (`DUKE: 0.5214 / 57.28 mm`, `ISPY1: 0.7442 / 13.03 mm`, `ISPY2: 0.7232 / 23.18 mm`, `NACT: 0.7683 / 11.69 mm`).
+- **Báo cáo, Lưu trữ & Chuyển tiếp (14-12-2026):**
+  - Đã hoàn tất báo cáo đầy đủ Phase 4A TVA tại [`docs/phase4a_tva_execution_report.md`](docs/phase4a_tva_execution_report.md) kèm bảng kết quả `val`/`test`, các bản vá hậu-audit (`99 passed`), danh sách **63 file `.csv`/`.json` (`341.1 KB`)** mở ngoại lệ `.gitignore` theo dõi trên GitHub và đầy đủ liên kết Google Drive [`phase4a_tva_artifacts/`](https://drive.google.com/drive/folders/1ppvfyfpJqhRN-mqKnlyBhkeQ7N_LGDIg).
+  - **Trạng thái hiện tại:** Đã hoàn tất 100% phạm vi **`TVA`** và dừng tại đây; phần **`TVB`** (kiểm định thống kê Bootstrap + Wilcoxon, bảng phân nhóm lâm sàng và bộ 6 hình Visualization 300 DPI) chưa đụng tới.
