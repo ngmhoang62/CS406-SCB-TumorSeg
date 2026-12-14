@@ -2,6 +2,16 @@
 
 import numpy as np
 from scipy import ndimage as ndi
+from scipy.spatial import cKDTree
+
+
+def _component_surface_points(mask_crop, origin_zyx, spacing):
+    """Extract 6-connected boundary points of a cropped component in physical mm."""
+    s6 = ndi.generate_binary_structure(3, 1)
+    surface = mask_crop ^ ndi.binary_erosion(mask_crop, s6)
+    coords = np.argwhere(surface)
+    coords += np.asarray(origin_zyx, dtype=coords.dtype)
+    return coords.astype(np.float64) * spacing
 
 
 def postprocess(probability, config, spacing_zyx=(1, 1, 1), bilateral=False):
@@ -38,20 +48,36 @@ def postprocess(probability, config, spacing_zyx=(1, 1, 1), bilateral=False):
     main = int(valid[np.argmax(mass[valid - 1])])
     selected = labels == main
     if level == "PP3":
-        distance = ndi.distance_transform_edt(~selected, sampling=spacing)
-        main_x = np.mean(np.where(selected)[2])
-        midline = (prob.shape[2] - 1) / 2
-        peaks = np.asarray(ndi.maximum(prob, labels=labels, index=indices))
-        distances = np.asarray(ndi.minimum(distance, labels=labels, index=indices))
         bounds = ndi.find_objects(labels)
+        main_box = bounds[main - 1]
+        main_crop = labels[main_box] == main
+        main_origin = [s.start for s in main_box]
+        main_x = float(np.mean(np.where(main_crop)[2]) + main_origin[2])
+        midline = (prob.shape[2] - 1) / 2
+        v_sec = float(config.get("v_sec", 150))
+        alpha_vol = float(config.get("alpha", 0.05)) * volumes[main - 1]
+        min_peak = float(config.get("peak", 0.7))
+        r_max = float(config.get("r_max", 50))
+        main_tree = None
         for component in indices:
+            if component == main:
+                continue
             i = component - 1
-            x_slice = bounds[i][2]
+            if volumes[i] < v_sec or volumes[i] < alpha_vol:
+                continue
+            box = bounds[i]
+            x_slice = box[2]
             same_side = (not bilateral or
                          (x_slice.stop - 1 <= midline if main_x <= midline else x_slice.start >= midline))
-            if (volumes[i] >= float(config.get("v_sec", 150))
-                    and volumes[i] >= float(config.get("alpha", 0.05)) * volumes[main - 1]
-                    and peaks[i] >= float(config.get("peak", 0.7))
-                    and distances[i] <= float(config.get("r_max", 50)) and same_side):
-                selected |= labels == component
+            if not same_side:
+                continue
+            comp_crop = labels[box] == component
+            if float(prob[box][comp_crop].max()) < min_peak:
+                continue
+            if main_tree is None:
+                main_tree = cKDTree(_component_surface_points(main_crop, main_origin, spacing))
+            comp_pts = _component_surface_points(comp_crop, [s.start for s in box], spacing)
+            min_dist = float(main_tree.query(comp_pts, k=1)[0].min())
+            if min_dist <= r_max:
+                selected[box] |= comp_crop
     return ndi.binary_fill_holes(selected)

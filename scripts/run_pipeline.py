@@ -149,15 +149,39 @@ def data_signature(cfg):
     return file_digest(manifest)
 
 
+def manifest_matches_signature(cfg, target_signature, ref_paths=None):
+    """Verify local dataset completeness, allowing cross-OS raw path differences when manifest hashes match."""
+    if data_signature(cfg) == target_signature:
+        return True
+    if not ref_paths or "raw_images_dir" not in ref_paths or "raw_expert_seg_dir" not in ref_paths:
+        return False
+    manifest = Path(cfg["paths"]["processed_npz_dir"]) / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    reconstructed = copy.deepcopy(data)
+    reconstructed["signature"]["raw_images_dir"] = str(ref_paths["raw_images_dir"])
+    reconstructed["signature"]["raw_expert_seg_dir"] = str(ref_paths["raw_expert_seg_dir"])
+    formatted = json.dumps(reconstructed, indent=2)
+    return any(
+        hashlib.sha256(text.encode("utf-8")).hexdigest() == target_signature
+        for text in (formatted, formatted.replace("\n", "\r\n"))
+    )
+
+
 def resolve_ip(value, cfg):
     if value != "selected":
         return value
     path = Path(cfg["paths"]["outputs_dir"]) / "selected_input.json"
     selection = json.loads(path.read_text(encoding="utf-8"))
-    if selection["data_signature"] != data_signature(cfg):
-        raise ValueError("Input selection belongs to a different processed dataset")
     chosen_run = Path(cfg["paths"]["outputs_dir"]) / f"M1_{selection['ip']}"
-    if file_digest(chosen_run / "best.pt") != selection["checkpoint_sha256"]:
+    chosen_ckpt = chosen_run / "best.pt"
+    if selection["data_signature"] != data_signature(cfg):
+        ref_paths = None
+        if chosen_ckpt.exists():
+            ckpt = torch.load(chosen_ckpt, map_location="cpu", weights_only=True)
+            ref_paths = ckpt.get("run_config", {}).get("config", {}).get("paths")
+        if not manifest_matches_signature(cfg, selection["data_signature"], ref_paths):
+            raise ValueError("Input selection belongs to a different processed dataset")
+    if file_digest(chosen_ckpt) != selection["checkpoint_sha256"]:
         raise ValueError("Selected M1 checkpoint changed; repeat input selection")
     return selection["ip"]
 
@@ -410,7 +434,9 @@ def load_run(args, cfg, verify_dataset=True, require_completed=False):
         raise ValueError("Checkpoint model variant differs from the requested experiment")
     if run["model"] != args.model or run["ip"] != ip or run["contract"] != CONTRACT_VERSION:
         raise ValueError("Checkpoint architecture/input contract differs")
-    if verify_dataset and run["data_signature"] != data_signature(cfg):
+    if verify_dataset and not manifest_matches_signature(
+        cfg, run["data_signature"], run.get("config", {}).get("paths")
+    ):
         raise ValueError("Checkpoint belongs to a different processed dataset")
     if require_completed:
         summary_path = directory / "run_summary.json"
