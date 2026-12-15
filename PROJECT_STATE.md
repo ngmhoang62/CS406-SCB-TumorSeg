@@ -157,3 +157,15 @@ Ngày 13-12-2026 đã gỡ tích hợp Modal khỏi mã nguồn theo yêu cầu.
 - **Báo cáo, Lưu trữ & Chuyển tiếp (14-12-2026):**
   - Đã hoàn tất báo cáo đầy đủ Phase 4A TVA tại [`docs/phase4a_tva_execution_report.md`](docs/phase4a_tva_execution_report.md) kèm bảng kết quả `val`/`test`, các bản vá hậu-audit (`99 passed`), danh sách **63 file `.csv`/`.json` (`341.1 KB`)** mở ngoại lệ `.gitignore` theo dõi trên GitHub và đầy đủ liên kết Google Drive [`phase4a_tva_artifacts/`](https://drive.google.com/drive/folders/1ppvfyfpJqhRN-mqKnlyBhkeQ7N_LGDIg).
   - **Trạng thái hiện tại:** Đã hoàn tất 100% phạm vi **`TVA`** và dừng tại đây; phần **`TVB`** (kiểm định thống kê Bootstrap + Wilcoxon, bảng phân nhóm lâm sàng và bộ 6 hình Visualization 300 DPI) chưa đụng tới.
+
+---
+
+## 7. Giai đoạn 4 — Phần `TVB` (thống kê & visualization, 15-12-2026)
+
+- **Nhánh:** `TVB`, dựa trên `main` `de61682` (gồm kết quả `TVA`); đã commit và push lên `origin/TVB` theo yêu cầu người dùng, chưa merge vào `main`.
+- **File mới:** `src/evaluation/statistics.py`, `scripts/run_statistical_analysis.py`, `src/visualization/{__init__,figures,render3d}.py`, `scripts/generate_figures.py`, `tests/test_statistics_and_viz.py`, `docs/phase4_tvb_run_guide.md`. Kết quả (`outputs/analysis/`, `outputs/figures/`) không đưa vào Git, lưu trên Drive `CS406-IPA/outputs/`. Notebook Phase 4 được nối thêm Phần B vào sau các cell của `TVA`; `requirements.txt` thêm `matplotlib`, `scikit-image`.
+- **Hình 5** dùng `src.postprocessing.postprocess` với cấu hình đã khóa (bỏ bản cài tham chiếu trước đó).
+- **Kiểm thử (CPU, `.venv`):** `pytest` `109 passed`; Phần B của notebook chạy hết trên số thật.
+- **Kết quả thật:** đủ bảng `val`/`test`, kiểm định ghép cặp và cả 6 hình. Đã lấy riêng từ zip trên Drive (không tải cả 83 GB): 8 `.npz`, 2 `_prob.nii.gz`, 12 mask; Dice/HD95 tính lại khớp `metrics.csv` của `TVA` (16/16). Các file này nằm ở `data/processed/full_volume_v1/` và `outputs/baseline/` (git-ignored).
+- **Hình 5:** đã đổi dòng đa ổ sang `ISPY2_934906` theo yêu cầu người dùng (`PP2` 0,748, `PP3` 0,942); đây là ca minh họa, chỉ 2/65 ca đa ổ `val` có PP3 giữ được từ hai cụm trúng khối u.
+- **Phát hiện cần thảo luận:** sau `PP3`, số ca test `Dice = 0` tăng (`M1` 2→30, `M2` 5→27, `M3` 3→42). Trên `test`, chênh Dice `M1+PP` so với `M2+PP` không có ý nghĩa (Wilcoxon p=0,72).
