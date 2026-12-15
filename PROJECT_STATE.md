@@ -162,8 +162,8 @@ Ngày 13-12-2026 đã gỡ tích hợp Modal khỏi mã nguồn theo yêu cầu.
 
 ## 7. Giai đoạn 4 — Phần `TVB` (thống kê & visualization, 15-12-2026)
 
-- **Nhánh:** `TVB`, dựa trên `main` `de61682` (gồm kết quả `TVA`); đã commit và push lên `origin/TVB` theo yêu cầu người dùng, chưa merge vào `main`.
-- **File mới:** `src/evaluation/statistics.py`, `scripts/run_statistical_analysis.py`, `src/visualization/{__init__,figures,render3d}.py`, `scripts/generate_figures.py`, `tests/test_statistics_and_viz.py`, `docs/phase4_tvb_run_guide.md`. Kết quả (`outputs/analysis/`, `outputs/figures/`) không đưa vào Git, lưu trên Drive `CS406-IPA/outputs/`. Notebook Phase 4 được nối thêm Phần B vào sau các cell của `TVA`; `requirements.txt` thêm `matplotlib`, `scikit-image`.
+- **Nhánh:** `TVB`, dựa trên `main` `de61682` (gồm kết quả `TVA`); đã commit, push và merge vào `main` theo yêu cầu người dùng.
+- **File mới:** `src/evaluation/statistics.py`, `scripts/run_statistical_analysis.py`, `src/visualization/{__init__,figures,render3d}.py`, `scripts/generate_figures.py`, `tests/test_statistics_and_viz.py`, `docs/phase4_tvb_run_guide.md`. Kết quả (`outputs/analysis/`, `outputs/figures/`) không đưa vào Git, lưu trên Drive `CS406-IPA/outputs/` (đã upload `figures/` 6 file và `analysis/` 9 file, đã đối chiếu tên file). Notebook Phase 4 được nối thêm Phần B vào sau các cell của `TVA`; `requirements.txt` thêm `matplotlib`, `scikit-image`.
 - **Hình 5** dùng `src.postprocessing.postprocess` với cấu hình đã khóa (bỏ bản cài tham chiếu trước đó).
 - **Kiểm thử (CPU, `.venv`):** `pytest` `109 passed`; Phần B của notebook chạy hết trên số thật.
 - **Kết quả thật:** đủ bảng `val`/`test`, kiểm định ghép cặp và cả 6 hình. Đã lấy riêng từ zip trên Drive (không tải cả 83 GB): 8 `.npz`, 2 `_prob.nii.gz`, 12 mask; Dice/HD95 tính lại khớp `metrics.csv` của `TVA` (16/16). Các file này nằm ở `data/processed/full_volume_v1/` và `outputs/baseline/` (git-ignored).
