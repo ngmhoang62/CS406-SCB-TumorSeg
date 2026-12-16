@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "selected": {
+    "level": "PP3",
+    "threshold": 0.5,
+    "v_min": 150,
+    "v_sec": 150,
+    "alpha": 0.05,
+    "peak": 0.7,
+    "r_max": 40
+  },
+  "config_id": 8,
+  "selection_split": "val",
+  "selection_rule": "vs_pp2_multifocal",
+  "recall_tolerance": null,
+  "min_gt_lesion_mm3": 50.0,
+  "source_locks_sha256": {
+    "M1": "a539602f3e307928376fa8ecfc60211f2d49c6a87387856c27e04db3a4d81892",
+    "M2": "049d4070464972f556374578675729cec32d0480356f6209059013748396274c",
+    "M3": "903034c9e935628f4bc3b30214fb3956460ce7b04eaab576c5e9ab0475ce2f19"
+  },
+  "clinical_sha256": "0d95c6affc72074d0c2c51a3fad2f2f007ac05eb8c207ef77416f43cdc131f1c",
+  "split_sha256": "3c27f39057d789ef17760c006f85bdbf634b4bc79e1a15f6c643f4db02ffc0b2",
+  "ablation_sha256": "7e062f3356a5439b7deaf51f43e5b5c529bab8f00eceb2b0e9a2a624fc0345a7"
+}

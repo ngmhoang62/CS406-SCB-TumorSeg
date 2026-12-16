@@ -169,3 +169,25 @@ Ngày 13-12-2026 đã gỡ tích hợp Modal khỏi mã nguồn theo yêu cầu.
 - **Kết quả thật:** đủ bảng `val`/`test`, kiểm định ghép cặp và cả 6 hình. Đã lấy riêng từ zip trên Drive (không tải cả 83 GB): 8 `.npz`, 2 `_prob.nii.gz`, 12 mask; Dice/HD95 tính lại khớp `metrics.csv` của `TVA` (16/16). Các file này nằm ở `data/processed/full_volume_v1/` và `outputs/baseline/` (git-ignored).
 - **Hình 5:** đã đổi dòng đa ổ sang `ISPY2_934906` theo yêu cầu người dùng (`PP2` 0,748, `PP3` 0,942); đây là ca minh họa, chỉ 2/65 ca đa ổ `val` có PP3 giữ được từ hai cụm trúng khối u.
 - **Phát hiện cần thảo luận:** sau `PP3`, số ca test `Dice = 0` tăng (`M1` 2→30, `M2` 5→27, `M3` 3→42). Trên `test`, chênh Dice `M1+PP` so với `M2+PP` không có ý nghĩa (Wilcoxon p=0,72).
+
+---
+
+## 8. Tổng hợp nội dung phục vụ Slide thuyết trình & Bổ sung phân tích (16-12-2026)
+
+- **Chấm bổ sung `evaluate --split val` (`sw_overlap=0.5`, RTX 4050 6 GB) cho Stage 1 (`M1_IP1`, `M1_IP2`):**
+  - Tải `M1_IP1` và `M1_IP2` từ Drive; chạy xong mỗi mô hình ~13.2 phút, xóa `*_prob.nii.gz` sau khi lưu `metrics*.csv` để giữ dung lượng đĩa gọn.
+  - Kết quả đồng bộ 3 cấu hình đầu vào trên `Val` (`177` ca, `sw_overlap=0.5`):
+    - `M1_IP1` (`Z(Post1)`): `Mean Dice = 0.6254` (median `0.6911`), `Mean HD95 = 88.99 mm` (median `76.13 mm`), `FP = 21.41/ca`, `inf = 0`.
+    - `M1_IP2` (`Z(Post1) − Z(Pre)`): `Mean Dice = 0.6982` (median `0.7856`), `Mean HD95 = 74.52 mm` (median `52.40 mm`), `FP = 7.47/ca`, `inf = 0`.
+    - `M1_IP3` (`[Post1, Post1 − Pre]`): `Mean Dice = 0.7107` (median `0.8244`), `Mean HD95 = 65.96 mm` (median `28.23 mm`), `FP = 6.54/ca`, `inf = 1`.
+- **Kiểm định giả định hình học mặt phẳng giữa (`x_mid`) của `PP3` (`scripts/analyze_midline_geometry.py`):**
+  - Lưu kết quả tại `outputs/analysis/midline_geometry_audit.csv` và `.json` cho toàn bộ **181 ca `bilateral_mri`** (`43 val + 138 test`).
+  - Độ lệch trung tâm cơ thể (`Otsu centroid` trên `Post1`) so với `x_mid = (W-1)/2`: mean **`8.18 mm`**, median **`7.09 mm`**, p95 **`20.36 mm`**, max **`33.42 mm`**. Có **`0/181` ca** có tổn thương thật ($\ge 50\text{ mm}^3$) ở hai bên `x_mid`, và chỉ `1/181` ca (`ISPY2_706169` ở `val`) có GT cắt qua `x_mid`.
+- **Biểu đồ phân tích lỗi mới (`scripts/generate_error_analysis_charts.py`, 300 DPI):**
+  - `outputs/figures/fig7_pp3_scatter_raw_vs_pp3.png`: Scatter `Raw Dice vs +PP3 Dice` trên 300 ca `Test` (`M2` và `M1`).
+  - `outputs/figures/fig8_dice0_failure_breakdown.png`: Bar chart gia tăng ca `Dice = 0` (`M1/M2/M3`) và phân rã `27` ca `Dice = 0` của `M2+PP3` (`DUKE: 19/27`, `Bilateral: 21/27`, `Small: 17/27`).
+- **Cập nhật [`docs/presentation_slide_content.md`](docs/presentation_slide_content.md):** Điều chỉnh phục vụ chung cho 2 môn (*Xử lý ảnh và ứng dụng* & *Nhập môn Thị giác máy tính*), loại bỏ hoàn toàn 7 biến thể cải tiến (Stage 3/3b) và kiểm định thống kê (Bootstrap/Wilcoxon), tích hợp bảng Stage 1 `HD95/FP`, kiểm định `x_mid` và 2 biểu đồ `fig7`, `fig8` vào lộ trình 17 slides. Không sửa mã nguồn huấn luyện hay chạy lại `test`.
+- **Đóng gói thư mục [`presentation/`](presentation/) & đồng bộ nhánh Git mới (`presentation-slides`):**
+  - Gom toàn bộ tài nguyên nhẹ phục vụ slide vào `presentation/` gồm [`presentation/README.md`](presentation/README.md), [`presentation/presentation_slide_content.md`](presentation/presentation_slide_content.md), `presentation/figures/` (`8` hình PNG 300 DPI gồm `fig1`, `fig2`, `fig3_learning_curves_stage1_2` mới dựng, `fig4`–`fig8`) và `presentation/tables/` (`10` tệp CSV/JSON).
+  - Đẩy các tệp nặng/mới lên Google Drive `CS406-IPA/`: tạo thư mục `presentation/` (`1QFk6RuRM8IxkQFLCQBFIs-VpIGsO9T8G`) chứa `stage1_m1_ip1_ip2_val_masks.zip` (`17Wk8a56Qwx5k9zK0GzyIvH_ilvb3gJEH`), tải bổ sung `fig3_learning_curves_stage1_2.png` (`1V9-a_5Cg_2gqrY7Vr3IvYKdHcLl2ahD7`), `fig7` (`1WFI4B0g8veN-8nXSw0moWVX_IjLP95_h`), `fig8` (`1iGlIc-ceGB494rmip_3A1g3p4Kkk-BFJ`) vào `outputs/figures/` và `midline_geometry_audit.{csv,json}`, `stage1_val_input_comparison.csv` vào `outputs/analysis/`.
+  - Tạo nhánh mới `presentation-slides` theo yêu cầu người dùng và đẩy toàn bộ thay đổi lên `origin/presentation-slides`.

@@ -1,0 +1,4 @@
+run,input_config,description,channels,cases,sw_overlap,dice_mean,dice_std,dice_median,hd95_finite_mean_mm,hd95_finite_median_mm,hd95_finite_p95_mm,hd95_inf_cases,fp_components_per_case,mean_case_lesion_recall
+M1_IP1,IP1,Z(Post1),1,177,0.5,0.6254,0.2751,0.6911,88.99,76.13,242.14,0,21.41,0.7757
+M1_IP2,IP2,Z(Post1) - Z(Pre),1,177,0.5,0.6982,0.2458,0.7856,74.52,52.4,215.21,0,7.47,0.7617
+M1_IP3,IP3,"[Z(Post1), Z(Post1) - Z(Pre)]",2,177,0.5,0.7107,0.2574,0.8244,65.96,28.23,204.7,1,6.54,0.7676

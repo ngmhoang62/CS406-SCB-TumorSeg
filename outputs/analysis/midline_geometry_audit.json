@@ -1,0 +1,191 @@
+{
+  "all_val_test": {
+    "n_bilateral_mri": 181,
+    "datasets": {
+      "DUKE": 120,
+      "ISPY2": 59,
+      "ISPY1": 2
+    },
+    "offset_centroid_mm_mean": 8.18,
+    "offset_centroid_mm_median": 7.09,
+    "offset_centroid_mm_p95": 20.36,
+    "offset_centroid_mm_max": 33.42,
+    "offset_gt_20mm_cases": 10,
+    "offset_gt_30mm_cases": 3,
+    "gt_crosses_midline_cases": 1,
+    "gt_within_10mm_of_midline": 2,
+    "real_lesions_both_sides_cases": 0,
+    "bilateral_breast_cancer_label_1": 13,
+    "real_both_sides_patient_ids": [],
+    "gt_crossing_patient_ids": [
+      "ISPY2_706169"
+    ],
+    "largest_offset_cases": [
+      {
+        "patient_id": "ISPY2_318293",
+        "split": "test",
+        "dataset": "ISPY2",
+        "offset_centroid_mm": 33.42,
+        "offset_centroid_pct": 11.57,
+        "gt_dist_to_midline_mm": 6.0
+      },
+      {
+        "patient_id": "DUKE_189",
+        "split": "test",
+        "dataset": "DUKE",
+        "offset_centroid_mm": 32.85,
+        "offset_centroid_pct": 9.1,
+        "gt_dist_to_midline_mm": 116.0
+      },
+      {
+        "patient_id": "DUKE_568",
+        "split": "test",
+        "dataset": "DUKE",
+        "offset_centroid_mm": 32.22,
+        "offset_centroid_pct": 8.93,
+        "gt_dist_to_midline_mm": 66.0
+      },
+      {
+        "patient_id": "ISPY2_111674",
+        "split": "test",
+        "dataset": "ISPY2",
+        "offset_centroid_mm": 26.89,
+        "offset_centroid_pct": 7.45,
+        "gt_dist_to_midline_mm": 57.0
+      },
+      {
+        "patient_id": "ISPY2_141782",
+        "split": "test",
+        "dataset": "ISPY2",
+        "offset_centroid_mm": 25.11,
+        "offset_centroid_pct": 8.37,
+        "gt_dist_to_midline_mm": 55.5
+      }
+    ]
+  },
+  "val": {
+    "n_bilateral_mri": 43,
+    "datasets": {
+      "DUKE": 29,
+      "ISPY2": 14
+    },
+    "offset_centroid_mm_mean": 6.53,
+    "offset_centroid_mm_median": 4.71,
+    "offset_centroid_mm_p95": 17.69,
+    "offset_centroid_mm_max": 23.3,
+    "offset_gt_20mm_cases": 1,
+    "offset_gt_30mm_cases": 0,
+    "gt_crosses_midline_cases": 1,
+    "gt_within_10mm_of_midline": 1,
+    "real_lesions_both_sides_cases": 0,
+    "bilateral_breast_cancer_label_1": 4,
+    "real_both_sides_patient_ids": [],
+    "gt_crossing_patient_ids": [
+      "ISPY2_706169"
+    ],
+    "largest_offset_cases": [
+      {
+        "patient_id": "DUKE_886",
+        "split": "val",
+        "dataset": "DUKE",
+        "offset_centroid_mm": 23.3,
+        "offset_centroid_pct": 6.64,
+        "gt_dist_to_midline_mm": 87.0
+      },
+      {
+        "patient_id": "ISPY2_520258",
+        "split": "val",
+        "dataset": "ISPY2",
+        "offset_centroid_mm": 17.92,
+        "offset_centroid_pct": 5.58,
+        "gt_dist_to_midline_mm": 54.0
+      },
+      {
+        "patient_id": "DUKE_907",
+        "split": "val",
+        "dataset": "DUKE",
+        "offset_centroid_mm": 17.76,
+        "offset_centroid_pct": 5.21,
+        "gt_dist_to_midline_mm": 93.0
+      },
+      {
+        "patient_id": "DUKE_001",
+        "split": "val",
+        "dataset": "DUKE",
+        "offset_centroid_mm": 17.01,
+        "offset_centroid_pct": 4.71,
+        "gt_dist_to_midline_mm": 68.0
+      },
+      {
+        "patient_id": "ISPY2_504838",
+        "split": "val",
+        "dataset": "ISPY2",
+        "offset_centroid_mm": 14.75,
+        "offset_centroid_pct": 5.25,
+        "gt_dist_to_midline_mm": 45.0
+      }
+    ]
+  },
+  "test": {
+    "n_bilateral_mri": 138,
+    "datasets": {
+      "DUKE": 91,
+      "ISPY2": 45,
+      "ISPY1": 2
+    },
+    "offset_centroid_mm_mean": 8.7,
+    "offset_centroid_mm_median": 7.69,
+    "offset_centroid_mm_p95": 20.77,
+    "offset_centroid_mm_max": 33.42,
+    "offset_gt_20mm_cases": 9,
+    "offset_gt_30mm_cases": 3,
+    "gt_crosses_midline_cases": 0,
+    "gt_within_10mm_of_midline": 1,
+    "real_lesions_both_sides_cases": 0,
+    "bilateral_breast_cancer_label_1": 9,
+    "real_both_sides_patient_ids": [],
+    "gt_crossing_patient_ids": [],
+    "largest_offset_cases": [
+      {
+        "patient_id": "ISPY2_318293",
+        "split": "test",
+        "dataset": "ISPY2",
+        "offset_centroid_mm": 33.42,
+        "offset_centroid_pct": 11.57,
+        "gt_dist_to_midline_mm": 6.0
+      },
+      {
+        "patient_id": "DUKE_189",
+        "split": "test",
+        "dataset": "DUKE",
+        "offset_centroid_mm": 32.85,
+        "offset_centroid_pct": 9.1,
+        "gt_dist_to_midline_mm": 116.0
+      },
+      {
+        "patient_id": "DUKE_568",
+        "split": "test",
+        "dataset": "DUKE",
+        "offset_centroid_mm": 32.22,
+        "offset_centroid_pct": 8.93,
+        "gt_dist_to_midline_mm": 66.0
+      },
+      {
+        "patient_id": "ISPY2_111674",
+        "split": "test",
+        "dataset": "ISPY2",
+        "offset_centroid_mm": 26.89,
+        "offset_centroid_pct": 7.45,
+        "gt_dist_to_midline_mm": 57.0
+      },
+      {
+        "patient_id": "ISPY2_141782",
+        "split": "test",
+        "dataset": "ISPY2",
+        "offset_centroid_mm": 25.11,
+        "offset_centroid_pct": 8.37,
+        "gt_dist_to_midline_mm": 55.5
+      }
+    ]
+  }
+}
